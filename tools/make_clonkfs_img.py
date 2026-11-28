@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Create a minimal ClonkFS root image for boot and filesystem testing."""
+
+import argparse
+import os
+import struct
+
+SECTOR = 512
+INODE_SIZE = 128
+
+
+def pack_dir_entry(name, inode, kind):
+    data = bytearray(64)
+    data[0] = 1
+    data[1] = kind
+    struct.pack_into('<I', data, 4, inode)
+    encoded = name.encode('utf-8', 'ignore')[:31]
+    if encoded:
+        data[8:8 + len(encoded)] = encoded
+    data[8 + len(encoded)] = 0
+    return bytes(data)
+
+
+def build_inode(inode_id, parent, kind, size=0, direct0=0, flags=3):
+    entry = bytearray(INODE_SIZE)
+    struct.pack_into('<I', entry, 0, inode_id)
+    struct.pack_into('<I', entry, 4, parent)
+    struct.pack_into('<I', entry, 8, flags)
+    struct.pack_into('<I', entry, 12, kind)
+    struct.pack_into('<Q', entry, 16, size)
+    struct.pack_into('<I', entry, 24, direct0)
+    return entry
+
+
+def set_bitmap(bitmap, bit_index):
+    byte_index = bit_index // 8
+    bit = bit_index % 8
+    bitmap[byte_index] |= (1 << bit)
+
+
+def make_image(path, sectors=4096):
+    if sectors < 1024:
+        raise ValueError('clonkfs image is too small')
+
+    inode_count = 128
+    inode_table_blocks = (inode_count * INODE_SIZE + SECTOR - 1) // SECTOR
+    inode_bitmap_blocks = max(1, (inode_count + 7) // 8)
+    inode_bitmap_blocks = (inode_bitmap_blocks + SECTOR - 1) // SECTOR
+    data_bitmap_blocks = max(1, ((sectors + 7) // 8 + SECTOR - 1) // SECTOR)
+    data_region_block = 1 + inode_bitmap_blocks + data_bitmap_blocks + inode_table_blocks
+
+    superblock = bytearray(SECTOR)
+    superblock[0:8] = b'CLONKFS\0'
+    struct.pack_into('<I', superblock, 8, 1)
+    struct.pack_into('<I', superblock, 12, SECTOR)
+    struct.pack_into('<I', superblock, 16, sectors)
+    struct.pack_into('<I', superblock, 20, inode_count)
+    struct.pack_into('<I', superblock, 24, 1)
+    struct.pack_into('<I', superblock, 28, 1)
+    struct.pack_into('<I', superblock, 32, inode_bitmap_blocks)
+    struct.pack_into('<I', superblock, 36, 1 + inode_bitmap_blocks)
+    struct.pack_into('<I', superblock, 40, data_bitmap_blocks)
+    struct.pack_into('<I', superblock, 44, 1 + inode_bitmap_blocks + data_bitmap_blocks)
+    struct.pack_into('<I', superblock, 48, 1 + inode_bitmap_blocks + data_bitmap_blocks + inode_table_blocks)
+    struct.pack_into('<I', superblock, 52, inode_table_blocks)
+    struct.pack_into('<I', superblock, 56, data_region_block)
+    struct.pack_into('<I', superblock, 60, 1)
+
+    image = bytearray(sectors * SECTOR)
+    image[0:SECTOR] = superblock
+
+    inode_bitmap = bytearray(inode_bitmap_blocks * SECTOR)
+    data_bitmap = bytearray(data_bitmap_blocks * SECTOR)
+    inode_table = bytearray(inode_table_blocks * SECTOR)
+
+    allocated_data_blocks = []
+    next_data_block = data_region_block
+
+    def alloc_data_block():
+        nonlocal next_data_block
+        block = next_data_block
+        next_data_block += 1
+        allocated_data_blocks.append(block)
+        set_bitmap(data_bitmap, block - data_region_block)
+        return block
+
+    # Reserve metadata blocks
+    for bit in range(0, data_region_block):
+        set_bitmap(data_bitmap, bit)
+    for bit in range(0, inode_count):
+        if bit in (0, 1):
+            set_bitmap(inode_bitmap, bit)
+
+    # Root inode
+    root_inode_id = 1
+    root_block = alloc_data_block()
+    root_inode = build_inode(root_inode_id, 0, 2, 0, root_block, flags=3)
+    inode_table[(root_inode_id - 1) * INODE_SIZE:(root_inode_id * INODE_SIZE)] = root_inode
+    set_bitmap(inode_bitmap, root_inode_id)
+
+    def add_dir_entry(block, name, inode_id, kind):
+        entries = []
+        for i in range(0, SECTOR, 64):
+            if i >= SECTOR:
+                break
+            raw = image[block * SECTOR + i:block * SECTOR + i + 64]
+            if raw[:1] == b'\x00':
+                entry = pack_dir_entry(name, inode_id, kind)
+                image[block * SECTOR + i:block * SECTOR + i + 64] = entry
+                return True
+        return False
+
+    # Root directory entries: . .. files + directories (8 max)
+    root_entries = [
+        ('.', root_inode_id, 2),
+        ('..', root_inode_id, 2),
+        ('WELCOME.TXT', 2, 1),
+        ('HELLO.ELF', 3, 1),
+        ('EXIT.ELF', 4, 1),
+        ('PROGRAMS', 5, 2),
+        ('TESTS', 6, 2),
+    ]
+    for name, inode_id, kind in root_entries:
+        add_dir_entry(root_block, name, inode_id, kind)
+
+    # Inode entries for files and folders
+    welcome_inode = build_inode(2, root_inode_id, 1, len(b'Welcome to ClonkFS!\n'), 0)
+    hello_inode = build_inode(3, root_inode_id, 1, len(b'Hello from ClonkFS!\n'), 0)
+    exit_inode = build_inode(4, root_inode_id, 1, len(b'Exit status 42\n'), 0)
+    programs_inode = build_inode(5, root_inode_id, 2, 0, 0)
+    tests_inode = build_inode(6, root_inode_id, 2, 0, 0)
+    inode_table[(2 - 1) * INODE_SIZE:2 * INODE_SIZE] = welcome_inode
+    inode_table[(3 - 1) * INODE_SIZE:3 * INODE_SIZE] = hello_inode
+    inode_table[(4 - 1) * INODE_SIZE:4 * INODE_SIZE] = exit_inode
+    inode_table[(5 - 1) * INODE_SIZE:5 * INODE_SIZE] = programs_inode
+    inode_table[(6 - 1) * INODE_SIZE:6 * INODE_SIZE] = tests_inode
+    for bit in (2, 3, 4, 5, 6):
+        set_bitmap(inode_bitmap, bit)
+
+    # File data blocks
+    welcome_block = alloc_data_block(); hello_block = alloc_data_block(); exit_block = alloc_data_block()
+    image[welcome_block * SECTOR:welcome_block * SECTOR + 32] = b'Welcome to ClonkFS!\n'
+    image[hello_block * SECTOR:hello_block * SECTOR + 21] = b'Hello from ClonkFS!\n'
+    image[exit_block * SECTOR:exit_block * SECTOR + 15] = b'Exit status 42\n'
+
+    # Fix inode direct pointers and sizes
+    welcome = bytearray(inode_table[(2 - 1) * INODE_SIZE:2 * INODE_SIZE])
+    hello = bytearray(inode_table[(3 - 1) * INODE_SIZE:3 * INODE_SIZE])
+    exitf = bytearray(inode_table[(4 - 1) * INODE_SIZE:4 * INODE_SIZE])
+    struct.pack_into('<I', welcome, 24, welcome_block)
+    struct.pack_into('<Q', welcome, 16, len(b'Welcome to ClonkFS!\n'))
+    struct.pack_into('<I', hello, 24, hello_block)
+    struct.pack_into('<Q', hello, 16, len(b'Hello from ClonkFS!\n'))
+    struct.pack_into('<I', exitf, 24, exit_block)
+    struct.pack_into('<Q', exitf, 16, len(b'Exit status 42\n'))
+    inode_table[(2 - 1) * INODE_SIZE:2 * INODE_SIZE] = welcome
+    inode_table[(3 - 1) * INODE_SIZE:3 * INODE_SIZE] = hello
+    inode_table[(4 - 1) * INODE_SIZE:4 * INODE_SIZE] = exitf
+
+    # Directory blocks for PROGRAMS and TESTS
+    programs_block = alloc_data_block()
+    tests_block = alloc_data_block()
+    programs_inode = bytearray(inode_table[(5 - 1) * INODE_SIZE:5 * INODE_SIZE])
+    tests_inode = bytearray(inode_table[(6 - 1) * INODE_SIZE:6 * INODE_SIZE])
+    struct.pack_into('<I', programs_inode, 24, programs_block)
+    struct.pack_into('<Q', programs_inode, 16, 2 * 64)
+    struct.pack_into('<I', tests_inode, 24, tests_block)
+    struct.pack_into('<Q', tests_inode, 16, 2 * 64)
+    inode_table[(5 - 1) * INODE_SIZE:5 * INODE_SIZE] = programs_inode
+    inode_table[(6 - 1) * INODE_SIZE:6 * INODE_SIZE] = tests_inode
+
+    programs_data = bytearray(SECTOR)
+    programs_data[0:64] = pack_dir_entry('.', 5, 2)
+    programs_data[64:128] = pack_dir_entry('..', 1, 2)
+    programs_data[128:192] = pack_dir_entry('HELLO.ELF', 3, 1)
+    programs_data[192:256] = pack_dir_entry('EXIT.ELF', 4, 1)
+    image[programs_block * SECTOR:(programs_block + 1) * SECTOR] = programs_data
+
+    tests_data = bytearray(SECTOR)
+    tests_data[0:64] = pack_dir_entry('.', 6, 2)
+    tests_data[64:128] = pack_dir_entry('..', 1, 2)
+    tests_data[128:192] = pack_dir_entry('CHECK.TXT', 7, 1)
+    image[tests_block * SECTOR:(tests_block + 1) * SECTOR] = tests_data
+
+    # Additional entry for CHECK.TXT inode
+    check_inode = build_inode(7, 6, 1, 17, 0)
+    inode_table[(7 - 1) * INODE_SIZE:7 * INODE_SIZE] = check_inode
+    set_bitmap(inode_bitmap, 7)
+    check_block = alloc_data_block();
+    image[check_block * SECTOR:check_block * SECTOR + 17] = b'ClonkFS ok\n'
+    check_inode = bytearray(check_inode)
+    struct.pack_into('<I', check_inode, 24, check_block)
+    inode_table[(7 - 1) * INODE_SIZE:7 * INODE_SIZE] = check_inode
+    image[tests_block * SECTOR:(tests_block + 1) * SECTOR] = tests_data
+
+    # Write bitmap and inode table to image
+    image[SECTOR:SECTOR + (inode_bitmap_blocks * SECTOR)] = inode_bitmap
+    image[(1 + inode_bitmap_blocks) * SECTOR:(1 + inode_bitmap_blocks + data_bitmap_blocks) * SECTOR] = data_bitmap
+    inode_table_offset = (1 + inode_bitmap_blocks + data_bitmap_blocks) * SECTOR
+    image[inode_table_offset:inode_table_offset + inode_table_blocks * SECTOR] = inode_table
+
+    # Root directory data must be exactly one block.
+    root_dir = bytearray(SECTOR)
+    for i in range(0, SECTOR, 64):
+        if i >= 8 * 64:
+            break
+        entry = image[root_block * SECTOR + i:root_block * SECTOR + i + 64]
+        if entry[:1] == b'\x00':
+            break
+        root_dir[i:i + 64] = entry
+    image[root_block * SECTOR:(root_block + 1) * SECTOR] = root_dir
+
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    with open(path, 'wb') as fp:
+        fp.write(image)
+    print(f'wrote {path} ({sectors * SECTOR} bytes)')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Create a ClonkFS boot image')
+    parser.add_argument('--output', default='build/clonkfs.img')
+    parser.add_argument('--sectors', type=int, default=4096)
+    args = parser.parse_args()
+    make_image(args.output, args.sectors)

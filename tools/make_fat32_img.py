@@ -173,6 +173,7 @@ if __name__ == "__main__":
     parser.add_argument("--sched-a-elf")
     parser.add_argument("--sched-b-elf")
     parser.add_argument("--fault-elf")
+    parser.add_argument("--input-test-elf")
     parser.add_argument("--bad-elf")
     options = parser.parse_args()
     executables = {}
@@ -182,6 +183,7 @@ if __name__ == "__main__":
             (options.sched_a_elf, "SCHED-A.ELF"),
             (options.sched_b_elf, "SCHED-B.ELF"),
             (options.fault_elf, "FAULT.ELF"),
+            (options.input_test_elf, "INPUT.ELF"),
             (options.bad_elf, "BAD.ELF")):
         if option:
             with open(option, "rb") as program:

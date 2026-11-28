@@ -14,6 +14,7 @@
 #include "kernel/blockdev.h"
 #include "fs/vfs.h"
 #include "fs/fat32.h"
+#include "fs/clonkfs.h"
 #include "drivers/keyboard/keyboard.h"
 #include "lib/mem.h"
 
@@ -254,6 +255,94 @@ static bool path_ends_with(const char *path, const char *suffix) {
     return true;
 }
 
+static bool module_string_matches(const struct limine_file *module, const char *expected) {
+    if (module == NULL || expected == NULL) return false;
+    if (module->string != NULL && string_equals(module->string, expected)) {
+        return true;
+    }
+    return false;
+}
+
+static bool module_is_clonkfs_image(const struct limine_file *module) {
+    if (module == NULL) return false;
+    if (module->string != NULL && string_equals(module->string, "clonkfs.img")) {
+        return true;
+    }
+    if (module->path != NULL &&
+        (path_ends_with(module->path, "clonkfs.img") ||
+         path_ends_with(module->path, "clonkfs-root.flag") ||
+         path_ends_with(module->path, "clonkfs-root.img"))) {
+        return true;
+    }
+    if (module->string != NULL &&
+        (string_equals(module->string, "clonkfs-root.img") ||
+         string_equals(module->string, "clonkfs-root.flag") ||
+         string_equals(module->string, "clonkfs.img"))) {
+        return true;
+    }
+    return false;
+}
+
+static bool boot_requests_clonkfs_root(void) {
+    bool saw_clonkfs_root = false;
+    bool saw_fat32_root = false;
+    if (limine_module_request.response != NULL) {
+        struct limine_module_response *modules = limine_module_request.response;
+        for (uint64_t i = 0; i < modules->module_count; ++i) {
+            struct limine_file *module = modules->modules[i];
+            if (module == NULL) continue;
+            if (module_string_matches(module, "clonk.root=clonkfs") ||
+                module_string_matches(module, "clonkfs-root.flag") ||
+                module_is_clonkfs_image(module)) {
+                saw_clonkfs_root = true;
+            }
+            if (module_string_matches(module, "clonk.root=fat32") ||
+                path_ends_with(module->path, "fat32-root.flag") ||
+                string_equals(module->string, "clonk.root=fat32")) {
+                saw_fat32_root = true;
+            }
+        }
+    }
+    if (saw_clonkfs_root && !saw_fat32_root) return true;
+    if (saw_fat32_root && !saw_clonkfs_root) return false;
+    return false;
+}
+
+static bool mount_clonkfs_root(block_device *dev) {
+    if (dev == NULL || dev->read == NULL || dev->sector_size != BLOCKDEV_SECTOR_SIZE) {
+        return false;
+    }
+    static clonkfs_fs clonkfs_root;
+    if (clonkfs_mount(dev, &clonkfs_root) != 0) {
+        serial_write("ROOTFS: ClonkFS mount failed\n");
+        return false;
+    }
+    if (vfs_do_mount("/", "clonkfs", dev, &clonkfs_ops, &clonkfs_root) != 0) {
+        serial_write("ROOTFS: ClonkFS root mount failed\n");
+        return false;
+    }
+    serial_write("ROOTFS: ClonkFS mounted at /\n");
+    kprint("ClonkFS mounted at /\n", 0x00FF00);
+    return true;
+}
+
+static bool mount_fat32_root(block_device *dev) {
+    if (dev == NULL || dev->read == NULL || dev->sector_size != BLOCKDEV_SECTOR_SIZE) {
+        return false;
+    }
+    if (fat32_mount(dev, &boot_fat32) != 0) {
+        serial_write("ROOTFS: FAT32 mount failed\n");
+        return false;
+    }
+    if (vfs_do_mount("/", "fat32", dev, &fat32_ops, &boot_fat32) != 0) {
+        serial_write("ROOTFS: FAT32 root VFS mount failed\n");
+        return false;
+    }
+    serial_write("ROOTFS: FAT32 mounted at /\n");
+    kprint("FAT32 mounted at /\n", 0x00FF00);
+    return true;
+}
+
 static bool boot_requests_ahci_root(void) {
     if (limine_module_request.response == NULL) return false;
     struct limine_module_response *modules = limine_module_request.response;
@@ -405,44 +494,51 @@ static bool initialize_storage(bool ahci_root) {
             serial_write("STORAGE: AHCI write validation failed; refusing fallback\n");
             return false;
         }
-    } else {
-        dev = blockdev_get("ramdisk0");
-        if (dev == NULL) {
-            for (uint64_t i = 0; i < blockdev_get_count(); ++i) {
-                block_device *candidate = blockdev_get_by_index((int)i);
-                if (candidate != NULL && candidate->write != NULL) {
-                    dev = candidate;
-                    break;
-                }
-            }
+        if (!mount_fat32_root(dev)) {
+            serial_write("STORAGE: AHCI recovery root mount failed\n");
+            return false;
         }
-        if (dev == NULL) {
-            dev = blockdev_get_by_index(0);
+        serial_write("STORAGE: AHCI sata0 FAT32 mounted as persistent root /\n");
+        kprint("FAT32 mounted at /\n", 0x00FF00);
+        return true;
+    }
+
+    for (uint64_t i = 0; i < blockdev_get_count(); ++i) {
+        dev = blockdev_get_by_index((int)i);
+        if (dev == NULL || dev->read == NULL) {
+            continue;
         }
+        if (boot_requests_clonkfs_root() && mount_clonkfs_root(dev)) {
+            return true;
+        }
+        if (!boot_requests_clonkfs_root() && mount_fat32_root(dev)) {
+            return true;
+        }
+    }
+
+    dev = blockdev_get("ramdisk0");
+    if (dev == NULL) {
+        dev = blockdev_get_by_index(0);
     }
     if (dev == NULL) {
         serial_write("STORAGE: no boot disk module found\n");
         kprint("No boot disk module found.\n", 0xFF0000);
         return false;
     }
-    if (dev->write == NULL) {
-        serial_write("STORAGE: root device is read-only\n");
+    if (boot_requests_clonkfs_root()) {
+        if (!mount_clonkfs_root(dev)) {
+            serial_write("STORAGE: default ClonkFS root mount failed\n");
+            kprint("Default ClonkFS root mount failed.\n", 0xFF0000);
+            return false;
+        }
+        return true;
     }
-    if (fat32_mount(dev, &boot_fat32) != 0) {
+    if (!mount_fat32_root(dev)) {
         serial_write("STORAGE: FAT32 mount failed\n");
         kprint("FAT32 mount failed.\n", 0xFF0000);
         return false;
     }
-    if (vfs_do_mount("/", "fat32", dev, &fat32_ops, &boot_fat32) != 0) {
-        serial_write("STORAGE: root VFS mount failed\n");
-        kprint("Root VFS mount failed.\n", 0xFF0000);
-        return false;
-    }
-    if (ahci_root) {
-        serial_write("STORAGE: AHCI sata0 FAT32 mounted as persistent root /\n");
-    } else {
-        serial_write("STORAGE: FAT32 mounted at /\n");
-    }
+    serial_write("STORAGE: FAT32 mounted at /\n");
     kprint("FAT32 mounted at /\n", 0x00FF00);
     return true;
 }

@@ -13,6 +13,7 @@
 #include "kernel/usercopy.h"
 #include "kernel/vmm.h"
 #include "lib/mem.h"
+#include "lib/string.h"
 
 #define PROCESS_KERNEL_STACK_SIZE 16384U
 #define PROCESS_FRAME_WORDS 20U
@@ -31,6 +32,11 @@ typedef enum {
     PROCESS_ZOMBIE
 } process_state;
 
+typedef enum {
+    PROCESS_WAIT_NONE,
+    PROCESS_WAIT_KEYBOARD
+} process_wait_reason;
+
 typedef struct {
     uint64_t pid;
     uint64_t parent_pid;
@@ -40,6 +46,10 @@ typedef struct {
     uint64_t *saved_frame;
     userfs_context *filesystem;
     process_state state;
+    process_wait_reason wait_reason;
+    uint64_t wait_user_buffer;
+    char wait_char;
+    bool wait_char_ready;
     int64_t exit_status;
     uint64_t wait_pid;
     uint64_t wait_status_address;
@@ -47,6 +57,7 @@ typedef struct {
 } process_task;
 
 static process_task process_table[PROCESS_TABLE_LIMIT];
+static wait_queue keyboard_wait_queue;
 static uint64_t deferred_stacks[PROCESS_TABLE_LIMIT];
 static size_t deferred_stack_count;
 static uint64_t kernel_address_space;
@@ -54,6 +65,62 @@ static uint64_t next_process_id = 1U;
 static int current_process = -1;
 static int scheduler_cursor = -1;
 static bool reschedule_pending;
+
+void waitqueue_init(wait_queue *queue) {
+    if (queue == NULL) return;
+    memset(queue, 0, sizeof(*queue));
+}
+
+bool waitqueue_add(wait_queue *queue, uint64_t pid) {
+    if (queue == NULL || pid == 0U) return false;
+    for (size_t i = 0; i < queue->count; ++i) {
+        if (queue->entries[i] == pid) return false;
+    }
+    if (queue->count >= PROCESS_TABLE_LIMIT) return false;
+    queue->entries[queue->count++] = pid;
+    return true;
+}
+
+bool waitqueue_remove(wait_queue *queue, uint64_t pid) {
+    if (queue == NULL || pid == 0U) return false;
+    for (size_t i = 0; i < queue->count; ++i) {
+        if (queue->entries[i] == pid) {
+            for (size_t j = i + 1U; j < queue->count; ++j) {
+                queue->entries[j - 1U] = queue->entries[j];
+            }
+            queue->entries[queue->count - 1U] = 0U;
+            queue->count--;
+            return true;
+        }
+    }
+    return false;
+}
+
+uint64_t waitqueue_wake_one(wait_queue *queue) {
+    if (queue == NULL || queue->count == 0U) return 0U;
+    const uint64_t pid = queue->entries[0U];
+    (void)waitqueue_remove(queue, pid);
+    return pid;
+}
+
+void waitqueue_wake_all(wait_queue *queue) {
+    if (queue == NULL) return;
+    while (queue->count != 0U) {
+        (void)waitqueue_wake_one(queue);
+    }
+}
+
+bool waitqueue_has_waiters(const wait_queue *queue) {
+    return queue != NULL && queue->count != 0U;
+}
+
+bool waitqueue_contains(const wait_queue *queue, uint64_t pid) {
+    if (queue == NULL || pid == 0U) return false;
+    for (size_t i = 0; i < queue->count; ++i) {
+        if (queue->entries[i] == pid) return true;
+    }
+    return false;
+}
 
 static process_task *find_process(uint64_t pid) {
     if (pid == 0U) return NULL;
@@ -93,6 +160,55 @@ static bool write_address_space(uint64_t address_space, uint64_t destination,
         *(volatile uint8_t *)(uintptr_t)vm_phys_to_virt(physical) = bytes[i];
     }
     return true;
+}
+
+void process_keyboard_wait_init(void) {
+    waitqueue_init(&keyboard_wait_queue);
+}
+
+bool process_has_keyboard_waiters(void) {
+    return waitqueue_has_waiters(&keyboard_wait_queue);
+}
+
+bool process_block_current_on_keyboard_wait(uint64_t user_buffer, uint64_t *frame) {
+    if (frame == NULL) return false;
+    if (current_process < 0) return false;
+    process_task *current = &process_table[current_process];
+    if (current->state != PROCESS_RUNNING) return false;
+
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    if (!waitqueue_add(&keyboard_wait_queue, current->pid)) {
+        __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
+        return false;
+    }
+    current->state = PROCESS_BLOCKED;
+    current->wait_reason = PROCESS_WAIT_KEYBOARD;
+    current->wait_user_buffer = user_buffer;
+    current->wait_char_ready = false;
+    current->saved_frame = frame;
+    reschedule_pending = true;
+    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
+    return true;
+}
+
+void process_wake_keyboard_waiter(char character) {
+    if (!waitqueue_has_waiters(&keyboard_wait_queue)) return;
+    uint64_t pid = waitqueue_wake_one(&keyboard_wait_queue);
+    process_task *task = find_process(pid);
+    if (task == NULL || task->state != PROCESS_BLOCKED ||
+        task->wait_reason != PROCESS_WAIT_KEYBOARD) {
+        return;
+    }
+    bool copied = write_address_space(task->address_space, task->wait_user_buffer,
+                                     &character, sizeof(character));
+    task->saved_frame[PROCESS_FRAME_RAX] = copied ? 1U : (uint64_t)-1;
+    task->state = PROCESS_READY;
+    task->wait_reason = PROCESS_WAIT_NONE;
+    task->wait_user_buffer = 0U;
+    task->wait_char_ready = true;
+    task->wait_char = character;
+    reschedule_pending = true;
 }
 
 void process_reap_deferred_stacks(void) {
@@ -160,6 +276,14 @@ static void wake_waiting_parent(process_task *child) {
     parent->wait_status_address = 0U;
     parent->state = PROCESS_READY;
     child->wait_claimed = true;
+}
+
+static void release_wait_queue_membership(process_task *task) {
+    if (task == NULL) return;
+    if (task->wait_reason == PROCESS_WAIT_KEYBOARD) {
+        (void)waitqueue_remove(&keyboard_wait_queue, task->pid);
+        task->wait_reason = PROCESS_WAIT_NONE;
+    }
 }
 
 static void return_orphaned_tasks_to_kernel(void) {
@@ -279,8 +403,16 @@ userfs_context *process_current_userfs(void) {
 }
 
 int64_t process_spawn_image(const void *image, size_t image_size) {
+    return process_spawn_image_with_argv(image, image_size, NULL, 0);
+}
+
+int64_t process_spawn_image_with_argv(const void *image, size_t image_size,
+                                     const char *const argv[], int argc) {
     if (current_process < 0 || image == NULL || image_size == 0U) {
         return CLONK_PROCESS_ERR_INVALID;
+    }
+    if (argc < 0 || (uint32_t)argc > CLONK_SPAWN_MAX_ARGC) {
+        return CLONK_PROCESS_ERR_PATH;
     }
     int slot = find_free_slot();
     if (slot < 0) return CLONK_PROCESS_ERR_LIMIT;
@@ -304,6 +436,92 @@ int64_t process_spawn_image(const void *image, size_t image_size) {
         return CLONK_PROCESS_ERR_INVALID;
     }
 
+    uint64_t initial_rsp = stack_pointer;
+    if (argc > 0 && argv != NULL) {
+        size_t argc_bytes = (size_t)argc * sizeof(uint64_t) + sizeof(uint64_t);
+        size_t arg_total = 0U;
+        for (int i = 0; i < argc; ++i) {
+            if (argv[i] == NULL) {
+                (void)vm_destroy_address_space(task.address_space);
+                userfs_destroy_context(task.filesystem);
+                kfree((void *)(uintptr_t)task.kernel_stack);
+                return CLONK_PROCESS_ERR_PATH;
+            }
+            size_t length = strlen(argv[i]);
+            if (length == 0U || length > CLONK_SPAWN_MAX_ARG_LEN) {
+                (void)vm_destroy_address_space(task.address_space);
+                userfs_destroy_context(task.filesystem);
+                kfree((void *)(uintptr_t)task.kernel_stack);
+                return CLONK_PROCESS_ERR_PATH;
+            }
+            if (arg_total > SIZE_MAX - (length + 1U)) {
+                (void)vm_destroy_address_space(task.address_space);
+                userfs_destroy_context(task.filesystem);
+                kfree((void *)(uintptr_t)task.kernel_stack);
+                return CLONK_PROCESS_ERR_PATH;
+            }
+            arg_total += length + 1U;
+        }
+        if (argc_bytes > SIZE_MAX - arg_total ||
+            argc_bytes + arg_total > CLONK_SPAWN_STACK_LIMIT) {
+            (void)vm_destroy_address_space(task.address_space);
+            userfs_destroy_context(task.filesystem);
+            kfree((void *)(uintptr_t)task.kernel_stack);
+            return CLONK_PROCESS_ERR_PATH;
+        }
+
+        uint64_t reserved = (uint64_t)(argc_bytes + arg_total);
+        if (reserved > USER_STACK_TOP || USER_STACK_TOP - reserved < USER_STACK_BOTTOM) {
+            (void)vm_destroy_address_space(task.address_space);
+            userfs_destroy_context(task.filesystem);
+            kfree((void *)(uintptr_t)task.kernel_stack);
+            return CLONK_PROCESS_ERR_PATH;
+        }
+        uint64_t stack_base = USER_STACK_TOP - reserved;
+
+        uint64_t argc_word = (uint64_t)argc;
+        if (!write_address_space(task.address_space, stack_base,
+                               &argc_word, sizeof(argc_word))) {
+            (void)vm_destroy_address_space(task.address_space);
+            userfs_destroy_context(task.filesystem);
+            kfree((void *)(uintptr_t)task.kernel_stack);
+            return CLONK_PROCESS_ERR_PATH;
+        }
+        uint64_t string_offset = stack_base + (uint64_t)(argc + 1U) * sizeof(uint64_t);
+        for (int i = 0; i < argc; ++i) {
+            uint64_t ptr = string_offset;
+            if (!write_address_space(task.address_space,
+                                   stack_base + (uint64_t)(i + 1U) * sizeof(uint64_t),
+                                   &ptr, sizeof(ptr))) {
+                (void)vm_destroy_address_space(task.address_space);
+                userfs_destroy_context(task.filesystem);
+                kfree((void *)(uintptr_t)task.kernel_stack);
+                return CLONK_PROCESS_ERR_PATH;
+            }
+            size_t length = strlen(argv[i]);
+            if (string_offset + length + 1U > USER_STACK_TOP ||
+                !write_address_space(task.address_space, string_offset,
+                                    argv[i], length + 1U)) {
+                (void)vm_destroy_address_space(task.address_space);
+                userfs_destroy_context(task.filesystem);
+                kfree((void *)(uintptr_t)task.kernel_stack);
+                return CLONK_PROCESS_ERR_PATH;
+            }
+            string_offset += length + 1U;
+        }
+        uint64_t null_ptr = 0U;
+        if (!write_address_space(task.address_space,
+                               stack_base + (uint64_t)(argc + 1U) * sizeof(uint64_t),
+                               &null_ptr, sizeof(null_ptr))) {
+            (void)vm_destroy_address_space(task.address_space);
+            userfs_destroy_context(task.filesystem);
+            kfree((void *)(uintptr_t)task.kernel_stack);
+            return CLONK_PROCESS_ERR_PATH;
+        }
+
+        initial_rsp = stack_base;
+    }
+
     task.kernel_stack_top =
         ((task.kernel_stack + PROCESS_KERNEL_STACK_SIZE) & ~0xFULL);
     task.saved_frame = (uint64_t *)(uintptr_t)(
@@ -312,7 +530,7 @@ int64_t process_spawn_image(const void *image, size_t image_size) {
     task.saved_frame[PROCESS_FRAME_RIP] = entry_point;
     task.saved_frame[PROCESS_FRAME_CS] = 0x23U;
     task.saved_frame[PROCESS_FRAME_RFLAGS] = 0x202U;
-    task.saved_frame[PROCESS_FRAME_RSP] = stack_pointer;
+    task.saved_frame[PROCESS_FRAME_RSP] = initial_rsp;
     task.saved_frame[PROCESS_FRAME_SS] = 0x1BU;
     if (next_process_id == UINT64_MAX) {
         userfs_destroy_context(task.filesystem);
@@ -351,6 +569,7 @@ int64_t process_wait(uint64_t pid, uint64_t status_address) {
     parent->wait_pid = pid;
     parent->wait_status_address = status_address;
     parent->state = PROCESS_BLOCKED;
+    parent->wait_reason = PROCESS_WAIT_NONE;
     reschedule_pending = true;
     return 0;
 }
@@ -394,6 +613,7 @@ uint64_t *process_terminate_current(int64_t status) {
     if (current->parent_pid != 0U) {
         wake_waiting_parent(current);
     }
+    release_wait_queue_membership(current);
     return schedule_next();
 }
 
@@ -411,6 +631,7 @@ bool process_exit_current(int64_t status) {
     if (current->parent_pid != 0U) {
         wake_waiting_parent(current);
     }
+    release_wait_queue_membership(current);
     return true;
 }
 

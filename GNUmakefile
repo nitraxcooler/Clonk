@@ -58,6 +58,7 @@ C_SOURCES = \
     src/kernel/blockdev.c \
     src/fs/vfs.c \
     src/fs/fat32.c \
+    src/fs/clonkfs.c \
     src/graphics/font.c \
     src/arch/x86_64/idt.c \
     src/arch/x86_64/gdt.c \
@@ -78,8 +79,10 @@ DEPS = $(OBJS:.o=.d)
 ISO_CONFIG = $(ISO_BOOT_DIR)/limine.conf
 ISO_KERNEL = $(ISO_BOOT_DIR)/clonk.elf
 ISO_FATIMG = $(ISO_BOOT_DIR)/fat32.img
+ISO_CLONKFS_ROOT = $(ISO_BOOT_DIR)/clonkfs-root.img
 ISO_INIT = $(ISO_BOOT_DIR)/init.elf
 USER_INIT = $(BUILD_DIR)/userspace/init.elf
+USER_INPUT_TEST = $(BUILD_DIR)/userspace/input-test.elf
 USER_SCHED_A = $(BUILD_DIR)/userspace/sched-a.elf
 USER_SCHED_B = $(BUILD_DIR)/userspace/sched-b.elf
 USER_SCHED_FAULT = $(BUILD_DIR)/userspace/sched-fault.elf
@@ -87,13 +90,15 @@ USER_EXEC_HELLO = $(BUILD_DIR)/userspace/exec-hello.elf
 USER_EXEC_EXIT = $(BUILD_DIR)/userspace/exec-exit.elf
 FATIMG_SRC = tools/make_fat32_img.py
 FATIMG = $(BUILD_DIR)/fat32.img
+CLONKFS_IMG_SRC = tools/make_clonkfs_img.py
+CLONKFS_IMG = $(BUILD_DIR)/clonkfs.img
 FATIMG_PROGRAMS = --hello-elf $(USER_EXEC_HELLO) --exit-elf $(USER_EXEC_EXIT) \
                   --sched-a-elf $(USER_SCHED_A) --sched-b-elf $(USER_SCHED_B) \
-                  --fault-elf $(USER_SCHED_FAULT) \
+                  --fault-elf $(USER_SCHED_FAULT) --input-test-elf $(USER_INPUT_TEST) \
                   --bad-elf src/userspace/sched-invalid.img
 FATIMG_PROGRAM_FILES = $(USER_EXEC_HELLO) $(USER_EXEC_EXIT) \
                        $(USER_SCHED_A) $(USER_SCHED_B) $(USER_SCHED_FAULT) \
-                       src/userspace/sched-invalid.img
+                       $(USER_INPUT_TEST) src/userspace/sched-invalid.img
 AHCI_TEST_IMAGE = $(BUILD_DIR)/ahci-test.img
 AHCI_TEST_SECTORS = 131072
 AHCI_ISO = $(BUILD_DIR)/clonk-ahci.iso
@@ -104,9 +109,11 @@ ISO_LIMINE_FILES = \
     $(ISO_BOOT_DIR)/limine-bios.sys \
     $(ISO_BOOT_DIR)/limine-uefi-cd.bin
 
-.PHONY: all run run-ahci clean
+.PHONY: all run run-ahci clean clonkfs-image run-clonkfs
 
 all: $(ISO)
+
+# Default boot uses ClonkFS root; FAT32 remains available as recovery.
 
 $(OBJ_DIR)/%.o: src/%.c
 	mkdir -p $(dir $@)
@@ -133,11 +140,19 @@ $(BUILD_DIR)/userspace/exec-exit.o: src/userspace/exec_exit.c src/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
+$(BUILD_DIR)/userspace/input-test.o: src/userspace/input_test.c src/abi/syscall.h
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+
 $(USER_EXEC_HELLO): $(BUILD_DIR)/userspace/exec-hello.o src/userspace/linker.lds
 	mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
 
 $(USER_EXEC_EXIT): $(BUILD_DIR)/userspace/exec-exit.o src/userspace/linker.lds
+	mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+
+$(USER_INPUT_TEST): $(BUILD_DIR)/userspace/input-test.o src/userspace/linker.lds
 	mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
 
@@ -175,6 +190,8 @@ $(KERNEL): $(OBJS) linker.lds
 $(ISO_CONFIG): iso_root/boot/limine.conf
 	mkdir -p $(dir $@)
 	cp $< $@
+	@touch $(ISO_STAGE_DIR)/boot/clonkfs-root.flag
+	@touch $(ISO_STAGE_DIR)/boot/fat32-root.flag
 
 $(ISO_KERNEL): $(KERNEL)
 	mkdir -p $(dir $@)
@@ -183,6 +200,19 @@ $(ISO_KERNEL): $(KERNEL)
 $(FATIMG): $(FATIMG_SRC) $(FATIMG_PROGRAM_FILES)
 	@mkdir -p $(BUILD_DIR)
 	$(PYTHON) $(FATIMG_SRC) $(FATIMG_PROGRAMS)
+
+$(CLONKFS_IMG): $(CLONKFS_IMG_SRC)
+	@mkdir -p $(BUILD_DIR)
+	$(PYTHON) $(CLONKFS_IMG_SRC) --output $@
+
+clonkfs-image: $(CLONKFS_IMG)
+
+run-clonkfs: $(CLONKFS_IMG)
+	qemu-system-x86_64 -drive file=$(CLONKFS_IMG),format=raw,if=virtio -display $(QEMU_DISPLAY) -serial $(QEMU_SERIAL) -monitor $(QEMU_MONITOR) -no-reboot
+
+$(ISO_CLONKFS_ROOT): $(CLONKFS_IMG)
+	@mkdir -p $(dir $@)
+	cp $< $@
 
 $(AHCI_TEST_IMAGE): $(FATIMG_SRC) $(FATIMG_PROGRAM_FILES)
 	@mkdir -p $(BUILD_DIR)
@@ -216,9 +246,13 @@ $(ISO_BOOT_DIR)/limine-uefi-cd.bin: $(LIMINE_DIR)/limine-uefi-cd.bin
 $(LIMINE_TOOL):
 	$(MAKE) -C $(LIMINE_DIR)
 
-$(ISO): $(ISO_KERNEL) $(ISO_CONFIG) $(ISO_FATIMG) $(ISO_INIT) \
+$(ISO): $(ISO_KERNEL) $(ISO_CONFIG) $(ISO_FATIMG) $(ISO_CLONKFS_ROOT) $(ISO_INIT) \
         $(ISO_LIMINE_FILES) $(LIMINE_TOOL)
 	mkdir -p $(dir $@)
+	cp $(CLONKFS_IMG) $(ISO_BOOT_DIR)/clonkfs.img
+	cp $(CLONKFS_IMG) $(ISO_BOOT_DIR)/clonkfs-root.img
+	: > $(ISO_BOOT_DIR)/clonkfs-root.flag
+	: > $(ISO_BOOT_DIR)/fat32-root.flag
 	xorriso -as mkisofs -b boot/limine-bios-cd.bin \
 	    -no-emul-boot -boot-load-size 4 -boot-info-table \
 	    --efi-boot boot/limine-uefi-cd.bin \

@@ -63,4 +63,9 @@ typedef struct clonk_fs_dirent {
 #define CLONK_FS_ERR_OPERATION     (-13)
 #define CLONK_FS_ERR_NOT_EMPTY     (-14)
 
+#define CLONK_SPAWN_MAX_ARGC 32U
+#define CLONK_SPAWN_MAX_ARG_LEN 255U
+#define CLONK_SPAWN_MAX_ARG_BYTES 4096U
+#define CLONK_SPAWN_STACK_LIMIT 65536U
+
 #endif

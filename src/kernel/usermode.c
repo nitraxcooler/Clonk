@@ -76,16 +76,136 @@ static struct limine_file *find_init_module(void) {
     return find_module("init.elf");
 }
 
-static int64_t spawn_vfs_file(uint64_t address_space, uint64_t user_path) {
+typedef struct {
+    size_t argc;
+    char *strings[CLONK_SPAWN_MAX_ARGC];
+} spawn_argv_storage;
+
+static void free_spawn_argv(spawn_argv_storage *argv_store) {
+    if (argv_store == NULL) return;
+    for (size_t i = 0; i < argv_store->argc; ++i) {
+        if (argv_store->strings[i] != NULL) {
+            kfree(argv_store->strings[i]);
+            argv_store->strings[i] = NULL;
+        }
+    }
+    argv_store->argc = 0U;
+}
+
+static int64_t copy_argv_from_user(uint64_t address_space, uint64_t user_argv,
+                                  uint64_t user_argc, const char *path,
+                                  spawn_argv_storage *argv_store) {
+    if (argv_store == NULL) return CLONK_PROCESS_ERR_INVALID;
+    memset(argv_store, 0, sizeof(*argv_store));
+
+    size_t argc = (user_argc == 0U) ? 1U : (size_t)user_argc;
+    if (user_argc > CLONK_SPAWN_MAX_ARGC) return CLONK_PROCESS_ERR_PATH;
+    if (user_argc == 0U && user_argv != 0U) return CLONK_PROCESS_ERR_PATH;
+
+    if (user_argc == 0U) {
+        size_t path_len = strlen(path);
+        if (path_len == 0U || path_len > CLONK_SPAWN_MAX_ARG_LEN) {
+            return CLONK_PROCESS_ERR_PATH;
+        }
+        argv_store->strings[0] = kmalloc(path_len + 1U);
+        if (argv_store->strings[0] == NULL) return CLONK_PROCESS_ERR_NO_MEMORY;
+        memcpy(argv_store->strings[0], path, path_len + 1U);
+        argv_store->argc = 1U;
+        return 0;
+    }
+
+    uint64_t *argv_ptrs = kmalloc(sizeof(uint64_t) * argc);
+    if (argv_ptrs == NULL) return CLONK_PROCESS_ERR_NO_MEMORY;
+    if (!user_copy_from(address_space, argv_ptrs, user_argv,
+                        sizeof(uint64_t) * argc)) {
+        kfree(argv_ptrs);
+        return CLONK_PROCESS_ERR_PATH;
+    }
+
+    size_t total_bytes = 0U;
+    for (size_t i = 0; i < argc; ++i) {
+        uint64_t pointer = argv_ptrs[i];
+        if (pointer == 0U || pointer >= 0x0000800000000000ULL) {
+            kfree(argv_ptrs);
+            free_spawn_argv(argv_store);
+            return CLONK_PROCESS_ERR_PATH;
+        }
+
+        size_t length = 0U;
+        while (length < CLONK_SPAWN_MAX_ARG_LEN) {
+            char ch = 0;
+            if (!user_copy_from(address_space, &ch, pointer + (uint64_t)length, 1U)) {
+                kfree(argv_ptrs);
+                free_spawn_argv(argv_store);
+                return CLONK_PROCESS_ERR_PATH;
+            }
+            if (ch == '\0') break;
+            ++length;
+        }
+        if (length == 0U || length > CLONK_SPAWN_MAX_ARG_LEN) {
+            kfree(argv_ptrs);
+            free_spawn_argv(argv_store);
+            return CLONK_PROCESS_ERR_PATH;
+        }
+        if (total_bytes + length + 1U > CLONK_SPAWN_MAX_ARG_BYTES) {
+            kfree(argv_ptrs);
+            free_spawn_argv(argv_store);
+            return CLONK_PROCESS_ERR_PATH;
+        }
+
+        argv_store->strings[i] = kmalloc(length + 1U);
+        if (argv_store->strings[i] == NULL) {
+            kfree(argv_ptrs);
+            free_spawn_argv(argv_store);
+            return CLONK_PROCESS_ERR_NO_MEMORY;
+        }
+        size_t copied = 0U;
+        while (copied < length) {
+            char ch = 0;
+            if (!user_copy_from(address_space, &ch, pointer + (uint64_t)copied, 1U)) {
+                kfree(argv_ptrs);
+                free_spawn_argv(argv_store);
+                return CLONK_PROCESS_ERR_PATH;
+            }
+            argv_store->strings[i][copied++] = ch;
+        }
+        argv_store->strings[i][length] = '\0';
+        total_bytes += length + 1U;
+    }
+    argv_store->argc = argc;
+    kfree(argv_ptrs);
+    return 0;
+}
+
+static int64_t spawn_vfs_file(uint64_t address_space, uint64_t user_path,
+                              uint64_t user_argv, uint64_t user_argc) {
     char path[CLONK_FS_MAX_PATH];
     if (userfs_copy_path(address_space, user_path, path) != 0) {
         return CLONK_PROCESS_ERR_PATH;
     }
 
+    spawn_argv_storage argv_store;
+    memset(&argv_store, 0, sizeof(argv_store));
+    bool has_args = (user_argv != 0U || user_argc != 0U);
+    if (has_args) {
+        int64_t argv_rc = copy_argv_from_user(address_space, user_argv, user_argc,
+                                              path, &argv_store);
+        if (argv_rc != 0) return argv_rc;
+    } else {
+        int64_t argv_rc = copy_argv_from_user(address_space, 0U, 0U, path, &argv_store);
+        if (argv_rc != 0) return argv_rc;
+    }
+
+    const char *argv[CLONK_SPAWN_MAX_ARGC + 1U];
+    size_t argv_count = argv_store.argc;
+    for (size_t i = 0; i < argv_count; ++i) argv[i] = argv_store.strings[i];
+    argv[argv_count] = NULL;
+
     vfs_file file;
     memset(&file, 0, sizeof(file));
     int rc = vfs_open(path, &file);
     if (rc != 0) {
+        free_spawn_argv(&argv_store);
         if (rc == VFS_ERR_NOT_FOUND) return CLONK_PROCESS_ERR_NOT_FOUND;
         if (rc == VFS_ERR_INVALID) return CLONK_PROCESS_ERR_PATH;
         if (rc == VFS_ERR_IS_DIRECTORY) {
@@ -98,15 +218,18 @@ static int64_t spawn_vfs_file(uint64_t address_space, uint64_t user_path) {
 
     if (file.type != VFS_TYPE_FILE) {
         vfs_close(&file);
+        free_spawn_argv(&argv_store);
         return CLONK_PROCESS_ERR_IS_DIRECTORY;
     }
     if (file.size == 0U) {
         vfs_close(&file);
+        free_spawn_argv(&argv_store);
         return CLONK_PROCESS_ERR_INVALID;
     }
     if (file.size > PROCESS_EXECUTABLE_MAX_SIZE ||
         file.size > (uint64_t)SIZE_MAX) {
         vfs_close(&file);
+        free_spawn_argv(&argv_store);
         return CLONK_PROCESS_ERR_IMAGE_LIMIT;
     }
 
@@ -114,6 +237,7 @@ static int64_t spawn_vfs_file(uint64_t address_space, uint64_t user_path) {
     uint8_t *image = (uint8_t *)kmalloc(image_size);
     if (image == NULL) {
         vfs_close(&file);
+        free_spawn_argv(&argv_store);
         return CLONK_PROCESS_ERR_NO_MEMORY;
     }
 
@@ -135,11 +259,15 @@ static int64_t spawn_vfs_file(uint64_t address_space, uint64_t user_path) {
     vfs_close(&file);
     if (!read_ok || offset != (uint64_t)image_size) {
         kfree(image);
+        free_spawn_argv(&argv_store);
         return CLONK_PROCESS_ERR_IO;
     }
 
-    int64_t result = process_spawn_image(image, image_size);
+    int64_t result = process_spawn_image_with_argv(image, image_size,
+                                                   (const char *const *)argv,
+                                                   (int)argv_count);
     kfree(image);
+    free_spawn_argv(&argv_store);
     return result;
 }
 
@@ -212,12 +340,11 @@ int64_t syscall_dispatch(const uint64_t *saved_registers) {
             (flags & VMM_PAGE_USER) == 0U) {
             return -1;
         }
-        char character;
-        if (!keyboard_read_user_char(&character)) return -1;
-        if (!user_copy_to(address_space, arg1, &character, sizeof(character))) {
+        uint64_t *saved_regs = saved_registers;
+        if (!process_block_current_on_keyboard_wait(arg1, saved_regs)) {
             return -1;
         }
-        return 1;
+        return 0;
     }
     if (number == CLONK_SYS_CLEAR) {
         if (arg1 != 0U || arg2 != 0U) return -1;
@@ -235,7 +362,7 @@ int64_t syscall_dispatch(const uint64_t *saved_registers) {
     }
     if (number == CLONK_SYS_SPAWN) {
         if (arg2 != 0U || arg3 != 0U) return -1;
-        return spawn_vfs_file(address_space, arg1);
+        return spawn_vfs_file(address_space, arg1, 0U, 0U);
     }
     if (number == CLONK_SYS_WAIT) {
         if (arg3 != 0U) return -1;
