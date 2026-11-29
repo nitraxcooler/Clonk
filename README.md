@@ -29,11 +29,14 @@ kernel shell when `/init` exits. The runtime `version` command reports
   limit and parent `WAIT`/exit-status handling
 - Ring 3 process tests for task interleaving, memory isolation, process-table
   limits, user-fault isolation, and filesystem executable loading
-- Block-device registry, Limine-module-backed RAM disk, VFS, and FAT32
-  filesystem operations
+- Block-device registry, Limine-module-backed RAM disk, VFS, **ClonkFS**
+  native filesystem, and FAT32 filesystem operations
+- Default Limine boot onto a ClonkFS root (`/CLONK`), with FAT32 available
+  as `/CLONK Recovery` and in AHCI test mode
 - PCI enumeration and an AHCI SATA driver with bounded LBA48 DMA reads,
   writes, and cache flushes for supported 512-byte-sector devices
-- PS/2 keyboard input and a custom 8x16 bitmap font for framebuffer text
+- PS/2 keyboard input, line-buffered TTY subsystem, wait-queue-based blocking
+  for Ring 3 `READ` syscalls, and a custom 8x16 bitmap font for framebuffer text
 - QEMU build and test workflow
 
 Clonk provides an early **single-CPU process-management foundation**. Its
@@ -199,10 +202,13 @@ process exit, or user exception. These checks reduce accidental invalid
 accesses; they are not a formal security proof.
 
 The kernel routes keyboard characters to `/init` through a bounded
-kernel-owned queue while userspace is active. The current input translator
-handles basic US-style scan-code characters, Enter, Backspace, and Shift for
-alphabetic case; it is not a complete keyboard layout implementation. The
-userspace shell supports basic line editing and empty lines.
+kernel-owned queue and a line-buffered TTY layer (`src/kernel/tty.c`) while
+userspace is active. When no input is queued, `READ` blocks the calling Ring 3
+task on a kernel wait queue so other runnable tasks can continue, and wakes it
+when keyboard input arrives. The current input translator handles basic
+US-style scan-code characters, Enter, Backspace, and Shift for alphabetic
+case; it is not a complete keyboard layout implementation. The userspace shell
+supports basic line editing and empty lines.
 
 ## Storage and Filesystems
 
@@ -214,7 +220,7 @@ Ring 3 shell
     -> user-memory and path validation
     -> kernel user-filesystem descriptor layer
     -> VFS
-    -> mounted FAT32 filesystem
+    -> mounted ClonkFS (default) or FAT32 filesystem
     -> block-device layer
     -> Limine RAM disk by default, or SATA only in explicit AHCI test mode
 ```
@@ -232,13 +238,21 @@ the mounted namespace.
 - **VFS:** mount-based path routing provides open, close, read, write,
   truncate, directory enumeration, metadata lookup, create, unlink, and
   directory creation operations to kernel clients.
-- **FAT32:** the current filesystem backend supports file and directory
-  operations, but names use the FAT 8.3 format. The on-disk file-size field is
-  32-bit; long filenames and filesystem permissions are not implemented.
-  The image generator places `HELLO.ELF`, `EXIT.ELF`, scheduler fixtures, and
-  negative-test files into ordinary FAT directory entries with allocated
-  cluster chains; executable ELF outputs are build dependencies of both
-  standard and AHCI image generation.
+- **ClonkFS:** the native filesystem (`src/fs/clonkfs.c`, version 1) uses
+  512-byte blocks, inode and data bitmaps, 12 direct block pointers plus a
+  single indirect block per inode, up to 31-character filenames, and a
+  superblock metadata checksum. It implements the full VFS operation set
+  (`open`, `close`, `read`, `write`, `truncate`, `readdir`, `stat`, `create`,
+  `unlink`, `mkdir`, `rmdir`). `tools/make_clonkfs_img.py` generates
+  `build/clonkfs.img` with `/WELCOME.TXT`, `/HELLO.ELF`, `/EXIT.ELF`,
+  `/PROGRAMS/`, and `/TESTS/CHECK.TXT`.
+- **FAT32:** the FAT32 backend supports file and directory operations using
+  FAT 8.3 names. The on-disk file-size field is 32-bit; long filenames and
+  filesystem permissions are not implemented. `tools/make_fat32_img.py` places
+  `HELLO.ELF`, `EXIT.ELF`, `INPUT.ELF`, scheduler fixtures, and negative-test
+  files into ordinary FAT directory entries with allocated cluster chains;
+  executable ELF outputs are build dependencies of both standard and AHCI
+  image generation.
   The VFS has metadata lookup, but no metadata syscall is provided to
   userspace. `FS_UNLINK` removes files; `FS_RMDIR` removes only empty
   directories.
@@ -250,8 +264,9 @@ the mounted namespace.
   command slot and polling, and does not support NCQ, ATAPI, hot-plug, or
   arbitrary controller/device configurations.
 
-The standard root remains the Limine `ramdisk0` image, so ordinary
-`make run` behavior is unchanged and its filesystem changes are volatile.
+The standard `/CLONK` Limine boot entry mounts the `clonkfs.img` RAM-disk image
+at `/`, while `/CLONK Recovery` mounts the `fat32.img` RAM-disk image. In both
+RAM-disk modes, `make run` filesystem changes are volatile and lost on reboot.
 `make run-ahci` builds a separate boot ISO and uses the dedicated
 `build/ahci-test.img` 64 MiB FAT32 image on QEMU's ICH9 AHCI controller. Its
 Limine marker makes the kernel select `sata0` as `/`; if that disk is missing,
@@ -285,15 +300,15 @@ Clonk/
 │   │   ├── keyboard/       # PS/2 keyboard input
 │   │   ├── pci/            # PCI configuration-space access
 │   │   └── storage/        # RAM disk and AHCI
-│   ├── fs/                 # VFS and FAT32
+│   ├── fs/                 # VFS, FAT32, and ClonkFS
 │   ├── graphics/           # Bitmap font
-│   ├── kernel/             # Startup, memory, ELF, processes, syscalls, panic
+│   ├── kernel/             # Startup, memory, ELF, processes, syscalls, TTY, panic
 │   ├── lib/                # Freestanding memory and string helpers
 │   ├── shell/              # Kernel command shell
-│   └── userspace/          # `/init`, executable and scheduler test programs
+│   └── userspace/          # `/init`, executable, TTY input, and scheduler test programs
 ├── iso_root/               # Limine boot configuration
 ├── third_party/limine/     # Included Limine files/tools
-├── tools/                  # FAT32 image generation
+├── tools/                  # ClonkFS and FAT32 image generation
 ├── GNUmakefile
 ├── implementation_plan.md
 ├── linker.lds
@@ -345,10 +360,20 @@ and QEMU are required there.
 make run
 ```
 
-This builds the ISO if necessary and starts QEMU with the standard boot image.
+This builds the ISO if necessary and starts QEMU with the standard boot image
+(`/CLONK` with ClonkFS root by default, and `/CLONK Recovery` with FAT32 root
+in the Limine menu).
 The Makefile selects a graphical display when a desktop display environment
 is available, otherwise QEMU uses no graphical window; serial output defaults
 to the terminal.
+
+To build only the ClonkFS disk image or launch QEMU with `build/clonkfs.img`
+attached as a raw `virtio` drive:
+
+```bash
+make clonkfs-image
+make run-clonkfs
+```
 
 To attach the FAT32 test image as a SATA disk through QEMU's ICH9 AHCI
 controller:
@@ -478,10 +503,20 @@ were not performed.
 - QEMU evidence for multiple interleaved Ring 3 tasks, isolated data and
   stacks, user-fault isolation, table exhaustion, and repeated spawn/reap
   cycles
+- Initial ClonkFS native filesystem (v1, 512-byte blocks, inode/data bitmaps,
+  direct and single-indirect blocks, metadata checksums, and full VFS
+  operations) mounted as the default Limine root, with FAT32 recovery retained
+- Line-buffered TTY subsystem (`src/kernel/tty.c`), wait-queue-based blocking
+  for Ring 3 keyboard `READ` syscalls, and `src/userspace/input_test.c`
+  (`INPUT.ELF`)
+- Internal kernel `argv`/`argc` spawning infrastructure
+  (`process_spawn_image_with_argv`)
 
 ### In Progress
 
-- ClonkFS native filesystem design and implementation
+- ClonkFS integration, persistence, and validation beyond the RAM-disk image
+- Exposing user-supplied `argv`/`argc` through the `SPAWN` syscall
+- ClonkGUI graphical desktop environment and expanded userspace runtime
 
 ### Planned
 
@@ -494,21 +529,27 @@ were not performed.
 
 The scheduler is single-CPU and bounded to eight tasks. Timer preemption
 occurs only at Ring 3 interrupt frames; Ring 0 work is not preempted. The
-existing keyboard `READ` syscall waits inside the kernel, so a task blocked
-there can delay other runnable tasks until input arrives. Process creation
-loads regular files through VFS, with a 1 MiB image limit and the existing
-bounded static ELF64 `ET_EXEC` subset. There is no dynamic linker, PIE, shared
-libraries, libc, argv/environment setup, or POSIX process API. FAT32 paths
-retain 8.3 filename restrictions. User
+keyboard `READ` syscall blocks the waiting task on a kernel wait queue when no
+input is queued, allowing other runnable tasks to continue until input arrives.
+Process creation loads regular files through VFS, with a 1 MiB image limit
+and the existing bounded static ELF64 `ET_EXEC` subset. Although the kernel
+has internal `argv`/`argc` spawning helpers and `CLONK_SPAWN_MAX_*` ABI
+constants, the `SPAWN` syscall currently requires `RSI=0, RDX=0`. There is no
+dynamic linker, PIE, shared libraries, libc, environment setup, or POSIX
+process API. FAT32 paths retain 8.3 filename restrictions, while ClonkFS
+supports filenames up to 31 characters. User
 exceptions terminate only the affected task; kernel exceptions retain the
-kernel panic path. The standard writable root is a volatile FAT32 image.
+kernel panic path. The standard writable root (`clonkfs.img` or `fat32.img` in
+recovery) is a volatile RAM-disk image.
 The optional AHCI root is validated only with QEMU's ICH9 controller and a
 512-byte-sector test disk; it uses polling and one command slot, and lacks
-NCQ, ATAPI, and hot-plug support. FAT32 uses 8.3 filenames and does not
-implement permissions, long filenames, journaling, or crash recovery.
+NCQ, ATAPI, and hot-plug support. Neither ClonkFS nor FAT32 implements
+permissions, journaling, or crash recovery.
 Unexpected power loss may leave filesystem metadata inconsistent despite
 device cache flushes. Physical hardware and firmware variants have not been
-validated.
+validated. Note also that `src/kernel/tty.c` is present in the tree and called
+by `src/drivers/keyboard/keyboard.c`, but is not yet listed in `GNUmakefile`'s
+`C_SOURCES`.
 
 ## Kernel Panic
 
