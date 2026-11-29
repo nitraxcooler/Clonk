@@ -1,5 +1,7 @@
 #include "abi/syscall.h"
 
+#include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 static inline int64_t syscall2(uint64_t number, uint64_t arg1, uint64_t arg2) {

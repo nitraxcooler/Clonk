@@ -51,6 +51,7 @@ C_SOURCES = \
     src/kernel/elf.c \
     src/kernel/process.c \
     src/kernel/usermode.c \
+    src/kernel/tty.c \
     src/kernel/userfs.c \
     src/kernel/usercopy.c \
     src/kernel/heap.c \
