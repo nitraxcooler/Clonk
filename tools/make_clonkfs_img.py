@@ -6,22 +6,26 @@ import os
 import struct
 
 SECTOR = 512
-INODE_SIZE = 128
+# Must match sizeof(clonkfs_inode) in src/fs/clonkfs.h.
+INODE_SIZE = 100
+# Must match sizeof(clonkfs_dir_entry) in src/fs/clonkfs.h.
+DIR_ENTRY_SIZE = 40
+NAME_MAX = 31
 
 
 def pack_dir_entry(name, inode, kind):
-    data = bytearray(64)
+    data = bytearray(DIR_ENTRY_SIZE)
     data[0] = 1
     data[1] = kind
     struct.pack_into('<I', data, 4, inode)
-    encoded = name.encode('utf-8', 'ignore')[:31]
+    encoded = name.encode('utf-8', 'ignore')[:NAME_MAX]
     if encoded:
         data[8:8 + len(encoded)] = encoded
     data[8 + len(encoded)] = 0
     return bytes(data)
 
 
-def build_inode(inode_id, parent, kind, size=0, direct0=0, flags=3):
+def build_inode(inode_id, parent, kind, size=0, direct0=0, flags=1):
     entry = bytearray(INODE_SIZE)
     struct.pack_into('<I', entry, 0, inode_id)
     struct.pack_into('<I', entry, 4, parent)
@@ -61,10 +65,10 @@ def make_image(path, sectors=4096):
     struct.pack_into('<I', superblock, 36, 1 + inode_bitmap_blocks)
     struct.pack_into('<I', superblock, 40, data_bitmap_blocks)
     struct.pack_into('<I', superblock, 44, 1 + inode_bitmap_blocks + data_bitmap_blocks)
-    struct.pack_into('<I', superblock, 48, 1 + inode_bitmap_blocks + data_bitmap_blocks + inode_table_blocks)
-    struct.pack_into('<I', superblock, 52, inode_table_blocks)
-    struct.pack_into('<I', superblock, 56, data_region_block)
-    struct.pack_into('<I', superblock, 60, 1)
+    struct.pack_into('<I', superblock, 48, inode_table_blocks)
+    struct.pack_into('<I', superblock, 52, 1 + inode_bitmap_blocks + data_bitmap_blocks + inode_table_blocks)
+    struct.pack_into('<I', superblock, 56, 1)  # CLONKFS_FEATURE_METADATA_CHECKSUM
+    struct.pack_into('<I', superblock, 60, 0)  # checksum (not implemented yet)
 
     image = bytearray(sectors * SECTOR)
     image[0:SECTOR] = superblock
@@ -100,13 +104,11 @@ def make_image(path, sectors=4096):
 
     def add_dir_entry(block, name, inode_id, kind):
         entries = []
-        for i in range(0, SECTOR, 64):
-            if i >= SECTOR:
-                break
-            raw = image[block * SECTOR + i:block * SECTOR + i + 64]
+        for i in range(0, SECTOR - DIR_ENTRY_SIZE + 1, DIR_ENTRY_SIZE):
+            raw = image[block * SECTOR + i:block * SECTOR + i + DIR_ENTRY_SIZE]
             if raw[:1] == b'\x00':
                 entry = pack_dir_entry(name, inode_id, kind)
-                image[block * SECTOR + i:block * SECTOR + i + 64] = entry
+                image[block * SECTOR + i:block * SECTOR + i + DIR_ENTRY_SIZE] = entry
                 return True
         return False
 
@@ -122,13 +124,15 @@ def make_image(path, sectors=4096):
     ]
     for name, inode_id, kind in root_entries:
         add_dir_entry(root_block, name, inode_id, kind)
+    struct.pack_into('<Q', root_inode, 16, len(root_entries) * DIR_ENTRY_SIZE)
+    inode_table[(root_inode_id - 1) * INODE_SIZE:root_inode_id * INODE_SIZE] = root_inode
 
     # Inode entries for files and folders
     welcome_inode = build_inode(2, root_inode_id, 1, len(b'Welcome to ClonkFS!\n'), 0)
     hello_inode = build_inode(3, root_inode_id, 1, len(b'Hello from ClonkFS!\n'), 0)
     exit_inode = build_inode(4, root_inode_id, 1, len(b'Exit status 42\n'), 0)
-    programs_inode = build_inode(5, root_inode_id, 2, 0, 0)
-    tests_inode = build_inode(6, root_inode_id, 2, 0, 0)
+    programs_inode = build_inode(5, root_inode_id, 2, 0, 0, flags=3)
+    tests_inode = build_inode(6, root_inode_id, 2, 0, 0, flags=3)
     inode_table[(2 - 1) * INODE_SIZE:2 * INODE_SIZE] = welcome_inode
     inode_table[(3 - 1) * INODE_SIZE:3 * INODE_SIZE] = hello_inode
     inode_table[(4 - 1) * INODE_SIZE:4 * INODE_SIZE] = exit_inode
@@ -163,23 +167,23 @@ def make_image(path, sectors=4096):
     programs_inode = bytearray(inode_table[(5 - 1) * INODE_SIZE:5 * INODE_SIZE])
     tests_inode = bytearray(inode_table[(6 - 1) * INODE_SIZE:6 * INODE_SIZE])
     struct.pack_into('<I', programs_inode, 24, programs_block)
-    struct.pack_into('<Q', programs_inode, 16, 2 * 64)
+    struct.pack_into('<Q', programs_inode, 16, 4 * DIR_ENTRY_SIZE)
     struct.pack_into('<I', tests_inode, 24, tests_block)
-    struct.pack_into('<Q', tests_inode, 16, 2 * 64)
+    struct.pack_into('<Q', tests_inode, 16, 3 * DIR_ENTRY_SIZE)
     inode_table[(5 - 1) * INODE_SIZE:5 * INODE_SIZE] = programs_inode
     inode_table[(6 - 1) * INODE_SIZE:6 * INODE_SIZE] = tests_inode
 
     programs_data = bytearray(SECTOR)
-    programs_data[0:64] = pack_dir_entry('.', 5, 2)
-    programs_data[64:128] = pack_dir_entry('..', 1, 2)
-    programs_data[128:192] = pack_dir_entry('HELLO.ELF', 3, 1)
-    programs_data[192:256] = pack_dir_entry('EXIT.ELF', 4, 1)
+    programs_data[0:DIR_ENTRY_SIZE] = pack_dir_entry('.', 5, 2)
+    programs_data[DIR_ENTRY_SIZE:2 * DIR_ENTRY_SIZE] = pack_dir_entry('..', 1, 2)
+    programs_data[2 * DIR_ENTRY_SIZE:3 * DIR_ENTRY_SIZE] = pack_dir_entry('HELLO.ELF', 3, 1)
+    programs_data[3 * DIR_ENTRY_SIZE:4 * DIR_ENTRY_SIZE] = pack_dir_entry('EXIT.ELF', 4, 1)
     image[programs_block * SECTOR:(programs_block + 1) * SECTOR] = programs_data
 
     tests_data = bytearray(SECTOR)
-    tests_data[0:64] = pack_dir_entry('.', 6, 2)
-    tests_data[64:128] = pack_dir_entry('..', 1, 2)
-    tests_data[128:192] = pack_dir_entry('CHECK.TXT', 7, 1)
+    tests_data[0:DIR_ENTRY_SIZE] = pack_dir_entry('.', 6, 2)
+    tests_data[DIR_ENTRY_SIZE:2 * DIR_ENTRY_SIZE] = pack_dir_entry('..', 1, 2)
+    tests_data[2 * DIR_ENTRY_SIZE:3 * DIR_ENTRY_SIZE] = pack_dir_entry('CHECK.TXT', 7, 1)
     image[tests_block * SECTOR:(tests_block + 1) * SECTOR] = tests_data
 
     # Additional entry for CHECK.TXT inode
@@ -201,13 +205,11 @@ def make_image(path, sectors=4096):
 
     # Root directory data must be exactly one block.
     root_dir = bytearray(SECTOR)
-    for i in range(0, SECTOR, 64):
-        if i >= 8 * 64:
-            break
-        entry = image[root_block * SECTOR + i:root_block * SECTOR + i + 64]
+    for i in range(0, 8 * DIR_ENTRY_SIZE, DIR_ENTRY_SIZE):
+        entry = image[root_block * SECTOR + i:root_block * SECTOR + i + DIR_ENTRY_SIZE]
         if entry[:1] == b'\x00':
             break
-        root_dir[i:i + 64] = entry
+        root_dir[i:i + DIR_ENTRY_SIZE] = entry
     image[root_block * SECTOR:(root_block + 1) * SECTOR] = root_dir
 
     os.makedirs(os.path.dirname(path) or '.', exist_ok=True)

@@ -58,7 +58,7 @@ typedef struct clonkfs_dir_entry {
     uint8_t type;
     uint16_t reserved;
     uint32_t inode;
-    char name[CLONKFS_NAME_MAX];
+    char name[CLONKFS_NAME_MAX + 1U];
 } __attribute__((packed)) clonkfs_dir_entry;
 
 typedef struct clonkfs_fs {

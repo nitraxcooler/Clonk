@@ -66,14 +66,26 @@ static int clonkfs_read_inode(clonkfs_fs *fs, uint32_t inode_id, clonkfs_inode *
     if (fs == NULL || out == NULL || inode_id == 0U || inode_id >= fs->sb.inode_count) {
         return -1;
     }
-    uint32_t table_offset = inode_id * (uint32_t)sizeof(clonkfs_inode);
+    uint32_t table_offset = (inode_id - 1U) * (uint32_t)sizeof(clonkfs_inode);
     uint32_t block_index = fs->sb.inode_table_block + (table_offset / CLONKFS_BLOCK_SIZE_512);
     uint32_t block_offset = table_offset % CLONKFS_BLOCK_SIZE_512;
+    uint32_t first = CLONKFS_BLOCK_SIZE_512 - block_offset;
+    if (first > sizeof(clonkfs_inode)) {
+        first = (uint32_t)sizeof(clonkfs_inode);
+    }
+
     uint8_t scratch[CLONKFS_BLOCK_SIZE_512];
     if (clonkfs_block_read(fs->dev, block_index, scratch) != 0) {
         return -1;
     }
-    memcpy(out, scratch + block_offset, sizeof(clonkfs_inode));
+    memcpy(out, scratch + block_offset, first);
+    if (first < sizeof(clonkfs_inode)) {
+        uint8_t next[CLONKFS_BLOCK_SIZE_512];
+        if (clonkfs_block_read(fs->dev, block_index + 1U, next) != 0) {
+            return -1;
+        }
+        memcpy((uint8_t *)out + first, next, sizeof(clonkfs_inode) - first);
+    }
     return 0;
 }
 
@@ -81,16 +93,31 @@ static int clonkfs_write_inode(clonkfs_fs *fs, uint32_t inode_id, const clonkfs_
     if (fs == NULL || in == NULL || inode_id == 0U || inode_id >= fs->sb.inode_count) {
         return -1;
     }
-    uint32_t table_offset = inode_id * (uint32_t)sizeof(clonkfs_inode);
+    uint32_t table_offset = (inode_id - 1U) * (uint32_t)sizeof(clonkfs_inode);
     uint32_t block_index = fs->sb.inode_table_block + (table_offset / CLONKFS_BLOCK_SIZE_512);
     uint32_t block_offset = table_offset % CLONKFS_BLOCK_SIZE_512;
+    uint32_t first = CLONKFS_BLOCK_SIZE_512 - block_offset;
+    if (first > sizeof(clonkfs_inode)) {
+        first = (uint32_t)sizeof(clonkfs_inode);
+    }
+
     uint8_t scratch[CLONKFS_BLOCK_SIZE_512];
     if (clonkfs_block_read(fs->dev, block_index, scratch) != 0) {
         return -1;
     }
-    memcpy(scratch + block_offset, in, sizeof(clonkfs_inode));
+    memcpy(scratch + block_offset, in, first);
     if (clonkfs_block_write(fs->dev, block_index, scratch) != 0) {
         return -1;
+    }
+    if (first < sizeof(clonkfs_inode)) {
+        uint8_t next[CLONKFS_BLOCK_SIZE_512];
+        if (clonkfs_block_read(fs->dev, block_index + 1U, next) != 0) {
+            return -1;
+        }
+        memcpy(next, (const uint8_t *)in + first, sizeof(clonkfs_inode) - first);
+        if (clonkfs_block_write(fs->dev, block_index + 1U, next) != 0) {
+            return -1;
+        }
     }
     if (fs->dev->flush != NULL) {
         (void)fs->dev->flush(fs->dev->dev_data);
@@ -236,7 +263,7 @@ static void clonkfs_fill_directory_entry(clonkfs_dir_entry *entry, const char *n
     for (size_t i = 0; i < CLONKFS_NAME_MAX; ++i) {
         entry->name[i] = '\0';
     }
-    for (size_t i = 0; i < CLONKFS_NAME_MAX - 1U && name[i] != '\0'; ++i) {
+    for (size_t i = 0; i < CLONKFS_NAME_MAX && name[i] != '\0'; ++i) {
         entry->name[i] = name[i];
     }
 }
@@ -349,33 +376,46 @@ static int clonkfs_dir_remove_entry(clonkfs_fs *fs, uint32_t inode_id, const cha
     if (clonkfs_read_inode(fs, inode_id, &inode) != 0 || inode.type != CLONKFS_TYPE_DIR) {
         return -1;
     }
-    uint32_t count = (uint32_t)(inode.size / sizeof(clonkfs_dir_entry));
-    uint8_t buf[CLONKFS_BLOCK_SIZE_512];
-    int removed = 0;
-    for (uint32_t i = 0; i < count && !removed; ++i) {
-        clonkfs_dir_entry entry;
-        if (clonkfs_dir_read_entry(fs, inode_id, (int)i, &entry) != 0) {
-            continue;
-        }
-        if (strcmp(entry.name, name) == 0) {
-            uint32_t first_block = inode.direct[0];
-            if (first_block == CLONKFS_DATA_BLOCK_NOT_USED) {
-                return -1;
-            }
-            if (clonkfs_read_block_data(fs, first_block, buf) != 0) {
-                return -1;
-            }
-            memset(buf + (i * sizeof(clonkfs_dir_entry)), 0, sizeof(clonkfs_dir_entry));
-            if (clonkfs_write_block_data(fs, first_block, buf) != 0) {
-                return -1;
-            }
-            removed = 1;
-        }
-    }
-    if (!removed) {
+    uint32_t first_block = inode.direct[0];
+    if (first_block == CLONKFS_DATA_BLOCK_NOT_USED) {
         return -1;
     }
-    return 0;
+    uint8_t buf[CLONKFS_BLOCK_SIZE_512];
+    if (clonkfs_read_block_data(fs, first_block, buf) != 0) {
+        return -1;
+    }
+
+    uint32_t slots = (uint32_t)(sizeof(buf) / sizeof(clonkfs_dir_entry));
+    for (uint32_t i = 0U; i < slots; ++i) {
+        clonkfs_dir_entry entry;
+        memcpy(&entry, buf + (i * sizeof(clonkfs_dir_entry)), sizeof(entry));
+        if (entry.valid == 0U || strcmp(entry.name, name) != 0) {
+            continue;
+        }
+        memset(buf + (i * sizeof(clonkfs_dir_entry)), 0, sizeof(entry));
+        if (clonkfs_write_block_data(fs, first_block, buf) != 0) {
+            return -1;
+        }
+
+        /* Trim the high-water size when the last occupied slot was removed. */
+        uint32_t new_size = (i + 1U) * (uint32_t)sizeof(clonkfs_dir_entry);
+        if (new_size >= inode.size) {
+            while (new_size >= sizeof(clonkfs_dir_entry)) {
+                clonkfs_dir_entry previous;
+                memcpy(&previous,
+                       buf + (new_size - sizeof(clonkfs_dir_entry)),
+                       sizeof(previous));
+                if (previous.valid != 0U) break;
+                new_size -= (uint32_t)sizeof(clonkfs_dir_entry);
+            }
+            inode.size = new_size;
+            if (clonkfs_write_inode(fs, inode_id, &inode) != 0) {
+                return -1;
+            }
+        }
+        return 0;
+    }
+    return -1;
 }
 
 static int clonkfs_allocate_new_inode(clonkfs_fs *fs, uint32_t parent_inode, uint32_t type,
@@ -723,7 +763,7 @@ int clonkfs_format(block_device *dev) {
     root_inode.parent = 0U;
     root_inode.flags = CLONKFS_FLAG_ALLOCATED | CLONKFS_FLAG_DIR;
     root_inode.type = CLONKFS_TYPE_DIR;
-    root_inode.size = 0U;
+    root_inode.size = 2U * (uint32_t)sizeof(clonkfs_dir_entry);
     root_inode.direct[0] = root_data_block;
 
     uint8_t inode_table[CLONKFS_BLOCK_SIZE_512];
@@ -1032,11 +1072,11 @@ static int clonkfs_remove_directory_if_empty(clonkfs_fs *fs, uint32_t inode_id) 
     if (clonkfs_read_inode(fs, inode_id, &inode) != 0 || inode.type != CLONKFS_TYPE_DIR) {
         return -1;
     }
-    if (inode.size > 2U * sizeof(clonkfs_dir_entry)) {
-        return -1;
-    }
-    uint8_t buf[CLONKFS_BLOCK_SIZE_512];
-    if (inode.direct[0] != CLONKFS_DATA_BLOCK_NOT_USED && clonkfs_read_block_data(fs, inode.direct[0], buf) == 0) {
+    if (inode.direct[0] != CLONKFS_DATA_BLOCK_NOT_USED) {
+        uint8_t buf[CLONKFS_BLOCK_SIZE_512];
+        if (clonkfs_read_block_data(fs, inode.direct[0], buf) != 0) {
+            return -1;
+        }
         for (uint32_t i = 0U; i < sizeof(buf) / sizeof(clonkfs_dir_entry); ++i) {
             clonkfs_dir_entry e;
             memcpy(&e, buf + (i * sizeof(clonkfs_dir_entry)), sizeof(e));
