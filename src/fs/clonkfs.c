@@ -173,12 +173,14 @@ static int clonkfs_get_free_data_block(clonkfs_fs *fs) {
     return -1;
 }
 
+static int clonkfs_bitmap_sync(clonkfs_fs *fs);
+
 static int clonkfs_mark_inode_used(clonkfs_fs *fs, uint32_t inode_id) {
     if (fs == NULL || fs->inode_bitmap == NULL || inode_id >= fs->sb.inode_count) {
         return -1;
     }
     clonkfs_set_bit(fs->inode_bitmap, inode_id);
-    return 0;
+    return clonkfs_bitmap_sync(fs);
 }
 
 static int clonkfs_mark_inode_free(clonkfs_fs *fs, uint32_t inode_id) {
@@ -186,11 +188,12 @@ static int clonkfs_mark_inode_free(clonkfs_fs *fs, uint32_t inode_id) {
         return -1;
     }
     clonkfs_clear_bit(fs->inode_bitmap, inode_id);
-    return 0;
+    return clonkfs_bitmap_sync(fs);
 }
 
 static int clonkfs_mark_data_block_used(clonkfs_fs *fs, uint32_t block_index) {
-    if (fs == NULL || fs->data_bitmap == NULL) {
+    if (fs == NULL || fs->data_bitmap == NULL ||
+        block_index < fs->sb.data_region_block) {
         return -1;
     }
     uint32_t relative = block_index - fs->sb.data_region_block;
@@ -198,11 +201,12 @@ static int clonkfs_mark_data_block_used(clonkfs_fs *fs, uint32_t block_index) {
         return -1;
     }
     clonkfs_set_bit(fs->data_bitmap, relative);
-    return 0;
+    return clonkfs_bitmap_sync(fs);
 }
 
 static int clonkfs_mark_data_block_free(clonkfs_fs *fs, uint32_t block_index) {
-    if (fs == NULL || fs->data_bitmap == NULL) {
+    if (fs == NULL || fs->data_bitmap == NULL ||
+        block_index < fs->sb.data_region_block) {
         return -1;
     }
     uint32_t relative = block_index - fs->sb.data_region_block;
@@ -210,20 +214,24 @@ static int clonkfs_mark_data_block_free(clonkfs_fs *fs, uint32_t block_index) {
         return -1;
     }
     clonkfs_clear_bit(fs->data_bitmap, relative);
-    return 0;
+    return clonkfs_bitmap_sync(fs);
 }
 
 static int clonkfs_bitmap_sync(clonkfs_fs *fs) {
     if (fs == NULL || fs->dev == NULL) {
         return -1;
     }
-    if (fs->inode_bitmap != NULL) {
-        if (clonkfs_block_write(fs->dev, fs->sb.inode_bitmap_block, fs->inode_bitmap) != 0) {
+    if (fs->inode_bitmap != NULL && fs->sb.inode_bitmap_blocks != 0U) {
+        if (blockdev_write_sectors(fs->dev, fs->sb.inode_bitmap_block,
+                                   fs->sb.inode_bitmap_blocks,
+                                   fs->inode_bitmap) != 0) {
             return -1;
         }
     }
-    if (fs->data_bitmap != NULL) {
-        if (clonkfs_block_write(fs->dev, fs->sb.data_bitmap_block, fs->data_bitmap) != 0) {
+    if (fs->data_bitmap != NULL && fs->sb.data_bitmap_blocks != 0U) {
+        if (blockdev_write_sectors(fs->dev, fs->sb.data_bitmap_block,
+                                   fs->sb.data_bitmap_blocks,
+                                   fs->data_bitmap) != 0) {
             return -1;
         }
     }
@@ -631,26 +639,6 @@ static int clonkfs_lookup_inode(const clonkfs_fs *fs, const char *path, uint32_t
     return 0;
 }
 
-static int clonkfs_sync_bitmap(clonkfs_fs *fs) {
-    if (fs == NULL || fs->dev == NULL) {
-        return -1;
-    }
-    if (fs->inode_bitmap != NULL) {
-        if (clonkfs_block_write(fs->dev, fs->sb.inode_bitmap_block, fs->inode_bitmap) != 0) {
-            return -1;
-        }
-    }
-    if (fs->data_bitmap != NULL) {
-        if (clonkfs_block_write(fs->dev, fs->sb.data_bitmap_block, fs->data_bitmap) != 0) {
-            return -1;
-        }
-    }
-    if (fs->dev->flush != NULL) {
-        (void)fs->dev->flush(fs->dev->dev_data);
-    }
-    return 0;
-}
-
 static int clonkfs_read_inode_entry(clonkfs_fs *fs, uint32_t inode_id, clonkfs_inode *inode) {
     return clonkfs_read_inode(fs, inode_id, inode);
 }
@@ -821,10 +809,14 @@ int clonkfs_mount(block_device *dev, clonkfs_fs *fs) {
         fs->data_bitmap = NULL;
         return -1;
     }
-    if (clonkfs_block_read(dev, fs->sb.inode_bitmap_block, fs->inode_bitmap) != 0) {
+    if (blockdev_read_sectors(dev, fs->sb.inode_bitmap_block,
+                              fs->sb.inode_bitmap_blocks,
+                              fs->inode_bitmap) != 0) {
         return -1;
     }
-    if (clonkfs_block_read(dev, fs->sb.data_bitmap_block, fs->data_bitmap) != 0) {
+    if (blockdev_read_sectors(dev, fs->sb.data_bitmap_block,
+                              fs->sb.data_bitmap_blocks,
+                              fs->data_bitmap) != 0) {
         return -1;
     }
     fs->valid = 1;

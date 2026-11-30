@@ -88,9 +88,8 @@ def make_image(path, sectors=4096):
         set_bitmap(data_bitmap, block - data_region_block)
         return block
 
-    # Reserve metadata blocks
-    for bit in range(0, data_region_block):
-        set_bitmap(data_bitmap, bit)
+    # Data-bitmap bit 0 maps to data_region_block, so metadata blocks are
+    # outside the bitmap and must not be reserved here.
     for bit in range(0, inode_count):
         if bit in (0, 1):
             set_bitmap(inode_bitmap, bit)
