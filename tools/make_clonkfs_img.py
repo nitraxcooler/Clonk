@@ -142,9 +142,14 @@ def make_image(path, sectors=4096):
 
     # File data blocks
     welcome_block = alloc_data_block(); hello_block = alloc_data_block(); exit_block = alloc_data_block()
-    image[welcome_block * SECTOR:welcome_block * SECTOR + 32] = b'Welcome to ClonkFS!\n'
-    image[hello_block * SECTOR:hello_block * SECTOR + 21] = b'Hello from ClonkFS!\n'
-    image[exit_block * SECTOR:exit_block * SECTOR + 15] = b'Exit status 42\n'
+    welcome_data = b'Welcome to ClonkFS!\n'
+    hello_data = b'Hello from ClonkFS!\n'
+    exit_data = b'Exit status 42\n'
+    # Slice assignments must match the data length; a longer slice would
+    # shrink the bytearray and truncate the image.
+    image[welcome_block * SECTOR:welcome_block * SECTOR + len(welcome_data)] = welcome_data
+    image[hello_block * SECTOR:hello_block * SECTOR + len(hello_data)] = hello_data
+    image[exit_block * SECTOR:exit_block * SECTOR + len(exit_data)] = exit_data
 
     # Fix inode direct pointers and sizes
     welcome = bytearray(inode_table[(2 - 1) * INODE_SIZE:2 * INODE_SIZE])
@@ -190,7 +195,8 @@ def make_image(path, sectors=4096):
     inode_table[(7 - 1) * INODE_SIZE:7 * INODE_SIZE] = check_inode
     set_bitmap(inode_bitmap, 7)
     check_block = alloc_data_block();
-    image[check_block * SECTOR:check_block * SECTOR + 17] = b'ClonkFS ok\n'
+    check_data = b'ClonkFS ok\n'
+    image[check_block * SECTOR:check_block * SECTOR + len(check_data)] = check_data
     check_inode = bytearray(check_inode)
     struct.pack_into('<I', check_inode, 24, check_block)
     inode_table[(7 - 1) * INODE_SIZE:7 * INODE_SIZE] = check_inode

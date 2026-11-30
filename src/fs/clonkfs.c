@@ -676,17 +676,37 @@ static int clonkfs_validate_superblock(const clonkfs_superblock *sb, block_devic
     if (sb->inode_count == 0U || sb->root_inode == 0U || sb->root_inode >= sb->inode_count) {
         return -1;
     }
-    if (sb->inode_bitmap_block == 0U || sb->inode_table_block == 0U || sb->data_region_block == 0U) {
+    if (sb->total_blocks == 0U || dev->sector_count < sb->total_blocks) {
         return -1;
     }
-    if (sb->total_blocks <= sb->data_region_block) {
+    if (sb->data_region_block >= sb->total_blocks) {
         return -1;
     }
-    uint32_t metadata_end = sb->data_region_block;
-    if (metadata_end > sb->total_blocks) {
+    if (sb->inode_bitmap_block == 0U || sb->inode_bitmap_blocks == 0U ||
+        sb->data_bitmap_block == 0U || sb->data_bitmap_blocks == 0U ||
+        sb->inode_table_block == 0U || sb->inode_table_blocks == 0U) {
         return -1;
     }
-    if (dev->sector_count < sb->total_blocks) {
+
+    uint64_t inode_bitmap_end = (uint64_t)sb->inode_bitmap_block + sb->inode_bitmap_blocks;
+    uint64_t data_bitmap_end = (uint64_t)sb->data_bitmap_block + sb->data_bitmap_blocks;
+    uint64_t inode_table_end = (uint64_t)sb->inode_table_block + sb->inode_table_blocks;
+
+    /* Metadata regions must be ordered, non-overlapping, and inside the disk. */
+    if ((uint64_t)sb->data_bitmap_block < inode_bitmap_end ||
+        (uint64_t)sb->inode_table_block < data_bitmap_end ||
+        (uint64_t)sb->data_region_block < inode_table_end ||
+        inode_table_end > sb->total_blocks) {
+        return -1;
+    }
+
+    /* The bitmaps must cover every inode and every data-region block. */
+    uint64_t inode_bits = (uint64_t)sb->inode_bitmap_blocks * CLONKFS_BLOCK_SIZE_512 * 8U;
+    if (inode_bits < sb->inode_count) {
+        return -1;
+    }
+    uint64_t data_bits = (uint64_t)sb->data_bitmap_blocks * CLONKFS_BLOCK_SIZE_512 * 8U;
+    if (data_bits < (uint64_t)sb->total_blocks - sb->data_region_block) {
         return -1;
     }
     return 0;
