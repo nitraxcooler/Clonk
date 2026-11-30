@@ -367,13 +367,21 @@ The Makefile selects a graphical display when a desktop display environment
 is available, otherwise QEMU uses no graphical window; serial output defaults
 to the terminal.
 
-To build only the ClonkFS disk image or launch QEMU with `build/clonkfs.img`
-attached as a raw `virtio` drive:
+To build the ClonkFS disk image:
 
 ```bash
 make clonkfs-image
-make run-clonkfs
 ```
+
+To boot with `build/clonkfs.img` attached as a SATA disk through QEMU's ICH9
+AHCI controller and mount it as the persistent root:
+
+```bash
+make run-clonkfs-ahci
+```
+
+The older `run-clonkfs` target attaches the image as a `virtio` drive, but the
+kernel does not yet have a virtio block driver, so it cannot mount that disk.
 
 To attach the FAT32 test image as a SATA disk through QEMU's ICH9 AHCI
 controller:
