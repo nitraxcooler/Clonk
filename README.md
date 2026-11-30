@@ -239,13 +239,16 @@ the mounted namespace.
   truncate, directory enumeration, metadata lookup, create, unlink, and
   directory creation operations to kernel clients.
 - **ClonkFS:** the native filesystem (`src/fs/clonkfs.c`, version 1) uses
-  512-byte blocks, inode and data bitmaps, 12 direct block pointers plus a
-  single indirect block per inode, up to 31-character filenames, and a
-  superblock metadata checksum. It implements the full VFS operation set
-  (`open`, `close`, `read`, `write`, `truncate`, `readdir`, `stat`, `create`,
-  `unlink`, `mkdir`, `rmdir`). `tools/make_clonkfs_img.py` generates
-  `build/clonkfs.img` with `/WELCOME.TXT`, `/HELLO.ELF`, `/EXIT.ELF`,
-  `/PROGRAMS/`, and `/TESTS/CHECK.TXT`.
+  512-byte blocks, inode and data bitmaps, 100-byte inodes, 40-byte directory
+  entries, 12 direct block pointers per inode (up to 6 KiB per file; the
+  on-disk indirect pointer is reserved but not yet used), and up to
+  31-character filenames. The superblock has a feature flag reserved for
+  metadata checksums, but checksums are not implemented yet. It implements the
+  full VFS operation set (`open`, `close`, `read`, `write`, `truncate`,
+  `readdir`, `stat`, `create`, `unlink`, `mkdir`, `rmdir`).
+  `tools/make_clonkfs_img.py` generates `build/clonkfs.img` with
+  `/WELCOME.TXT`, `/HELLO.ELF`, `/EXIT.ELF`, `/PROGRAMS/`, and
+  `/TESTS/CHECK.TXT`.
 - **FAT32:** the FAT32 backend supports file and directory operations using
   FAT 8.3 names. The on-disk file-size field is 32-bit; long filenames and
   filesystem permissions are not implemented. `tools/make_fat32_img.py` places
@@ -274,6 +277,10 @@ unsupported, or fails validation, boot halts instead of falling back to the
 RAM disk. The AHCI image is created only when absent and is preserved across
 repeated `make run-ahci` boots. `make clean` removes it along with the build
 directory, so do not clean between persistence-test boots.
+
+The analogous `make run-clonkfs-ahci` target attaches `build/clonkfs.img` as
+`sata0` and mounts it as a persistent ClonkFS root; files written through the
+shell survive reboots.
 
 The AHCI boot performs known-content reads at the beginning and final LBA,
 multi-sector and invalid-range checks, then saves, writes, verifies, and
@@ -512,8 +519,9 @@ were not performed.
   stacks, user-fault isolation, table exhaustion, and repeated spawn/reap
   cycles
 - Initial ClonkFS native filesystem (v1, 512-byte blocks, inode/data bitmaps,
-  direct and single-indirect blocks, metadata checksums, and full VFS
-  operations) mounted as the default Limine root, with FAT32 recovery retained
+  12 direct blocks per file, and full VFS operations) mounted as the default
+  Limine root, with FAT32 recovery retained and an AHCI-backed persistent root
+  available via `make run-clonkfs-ahci`
 - Line-buffered TTY subsystem (`src/kernel/tty.c`), wait-queue-based blocking
   for Ring 3 keyboard `READ` syscalls, and `src/userspace/input_test.c`
   (`INPUT.ELF`)
@@ -572,7 +580,7 @@ and `pfault` commands deliberately exercise these diagnostic paths.
 The project name inspired a few related names:
 
 - **Clonk** — the operating system
-- **ClonkFS** — the planned native filesystem
+- **ClonkFS** — the native filesystem
 - **ClonkGUI** — the planned graphical desktop
 
 The names stuck.
