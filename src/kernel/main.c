@@ -360,6 +360,22 @@ static bool boot_requests_ahci_root(void) {
     return false;
 }
 
+static bool boot_requests_ahci_clonkfs_root(void) {
+    if (limine_module_request.response == NULL) return false;
+    struct limine_module_response *modules = limine_module_request.response;
+    if (modules->modules == NULL) return false;
+    for (uint64_t i = 0; i < modules->module_count; ++i) {
+        struct limine_file *module = modules->modules[i];
+        if (module == NULL) continue;
+        if (string_equals(module->string, "clonk.storage=ahci-clonkfs") ||
+            path_ends_with(module->path, "clonkfs-ahci-root.flag")) {
+            serial_write("BOOT: AHCI ClonkFS root marker detected\n");
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool ahci_read_self_test(block_device *dev) {
     uint8_t first_two[BLOCKDEV_SECTOR_SIZE * 2U];
     uint8_t last[BLOCKDEV_SECTOR_SIZE];
@@ -464,7 +480,7 @@ restore:
     return passed;
 }
 
-static bool initialize_storage(bool ahci_root) {
+static bool initialize_storage(bool ahci_root, bool ahci_clonkfs) {
     if (vfs_init() != 0) {
         serial_write("STORAGE: VFS initialization failed\n");
         kprint("VFS initialization failed.\n", 0xFF0000);
@@ -485,6 +501,21 @@ static bool initialize_storage(bool ahci_root) {
             serial_write("STORAGE: AHCI root disk lacks write/flush support\n");
             kprint("AHCI test disk is not safely writable.\n", 0xFF0000);
             return false;
+        }
+        if (ahci_clonkfs) {
+            uint8_t superblock[BLOCKDEV_SECTOR_SIZE];
+            if (blockdev_read_sectors(dev, 0, 1, superblock) != 0 ||
+                memcmp(superblock, "CLONKFS\0", 8U) != 0) {
+                serial_write("STORAGE: AHCI ClonkFS superblock magic missing\n");
+                kprint("AHCI disk is not a ClonkFS volume.\n", 0xFF0000);
+                return false;
+            }
+            if (!mount_clonkfs_root(dev)) {
+                serial_write("STORAGE: AHCI ClonkFS root mount failed\n");
+                return false;
+            }
+            serial_write("STORAGE: AHCI sata0 ClonkFS mounted as persistent root /\n");
+            return true;
         }
         if (!ahci_read_self_test(dev)) {
             serial_write("STORAGE: AHCI read validation failed; refusing fallback\n");
@@ -608,9 +639,10 @@ void _start(void) {
 
     serial_write("BOOT: initializing heap\n");
     heap_init();
+    bool ahci_clonkfs = boot_requests_ahci_clonkfs_root();
     bool ahci_root = boot_requests_ahci_root();
     serial_write("BOOT: initializing storage\n");
-    bool storage_ready = initialize_storage(ahci_root);
+    bool storage_ready = initialize_storage(ahci_root, ahci_clonkfs);
     if (ahci_root && !storage_ready) {
         serial_write("BOOT: AHCI test mode halted without RAM-disk fallback\n");
         halt();

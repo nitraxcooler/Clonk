@@ -105,12 +105,16 @@ AHCI_TEST_SECTORS = 131072
 AHCI_ISO = $(BUILD_DIR)/clonk-ahci.iso
 AHCI_ISO_STAGE_DIR = $(BUILD_DIR)/ahci_iso_root
 AHCI_ISO_CONFIG = $(AHCI_ISO_STAGE_DIR)/boot/limine.conf
+CLONKFS_AHCI_ISO = $(BUILD_DIR)/clonkfs-ahci.iso
+CLONKFS_AHCI_STAGE_DIR = $(BUILD_DIR)/clonkfs_ahci_iso_root
+CLONKFS_AHCI_CONFIG = $(CLONKFS_AHCI_STAGE_DIR)/boot/limine.conf
+CLONKFS_AHCI_FLAG = iso_root/boot/clonkfs-ahci-root.flag
 ISO_LIMINE_FILES = \
     $(ISO_BOOT_DIR)/limine-bios-cd.bin \
     $(ISO_BOOT_DIR)/limine-bios.sys \
     $(ISO_BOOT_DIR)/limine-uefi-cd.bin
 
-.PHONY: all run run-ahci clean clonkfs-image run-clonkfs
+.PHONY: all run run-ahci clean clonkfs-image run-clonkfs run-clonkfs-ahci
 
 all: $(ISO)
 
@@ -284,6 +288,27 @@ run-ahci: $(AHCI_ISO) $(AHCI_TEST_IMAGE)
 	    -drive file=$(AHCI_TEST_IMAGE),format=raw,if=none,id=ahci-test-disk,cache=writeback \
 	    -device ich9-ahci,id=ahci-test-controller \
 	    -device ide-hd,drive=ahci-test-disk,bus=ahci-test-controller.0
+
+$(CLONKFS_AHCI_CONFIG): $(ISO) iso_root/boot/limine-clonkfs-ahci.conf $(CLONKFS_AHCI_FLAG)
+	mkdir -p $(CLONKFS_AHCI_STAGE_DIR)/boot
+	cp -r $(ISO_STAGE_DIR)/. $(CLONKFS_AHCI_STAGE_DIR)/
+	cp iso_root/boot/limine-clonkfs-ahci.conf $@
+	cp $(CLONKFS_AHCI_FLAG) $(CLONKFS_AHCI_STAGE_DIR)/boot/clonkfs-ahci-root.flag
+
+$(CLONKFS_AHCI_ISO): $(CLONKFS_AHCI_CONFIG) $(LIMINE_TOOL)
+	mkdir -p $(dir $@)
+	xorriso -as mkisofs -b boot/limine-bios-cd.bin \
+	    -no-emul-boot -boot-load-size 4 -boot-info-table \
+	    --efi-boot boot/limine-uefi-cd.bin \
+	    -efi-boot-part --efi-boot-image --protective-msdos-label \
+	    $(CLONKFS_AHCI_STAGE_DIR) -o $@
+	$(LIMINE_TOOL) bios-install $@
+
+run-clonkfs-ahci: $(CLONKFS_AHCI_ISO) $(CLONKFS_IMG)
+	qemu-system-x86_64 -machine pc -cdrom $(CLONKFS_AHCI_ISO) -boot order=d -display $(QEMU_DISPLAY) -serial $(QEMU_SERIAL) -monitor $(QEMU_MONITOR) -no-reboot \
+	    -drive file=$(CLONKFS_IMG),format=raw,if=none,id=clonkfs-disk,cache=writeback \
+	    -device ich9-ahci,id=clonkfs-ahci-controller \
+	    -device ide-hd,drive=clonkfs-disk,bus=clonkfs-ahci-controller.0
 
 clean:
 	rm -rf $(BUILD_DIR)
