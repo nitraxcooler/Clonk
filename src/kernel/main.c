@@ -640,7 +640,7 @@ void _start(void) {
     serial_write("BOOT: initializing heap\n");
     heap_init();
     bool ahci_clonkfs = boot_requests_ahci_clonkfs_root();
-    bool ahci_root = boot_requests_ahci_root();
+    bool ahci_root = boot_requests_ahci_root() || ahci_clonkfs;
     serial_write("BOOT: initializing storage\n");
     bool storage_ready = initialize_storage(ahci_root, ahci_clonkfs);
     if (ahci_root && !storage_ready) {
