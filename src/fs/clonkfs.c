@@ -341,18 +341,34 @@ static int clonkfs_dir_write_entry(clonkfs_fs *fs, uint32_t inode_id, const clon
     if (clonkfs_read_block_data(fs, inode.direct[0], buf) != 0) {
         return -1;
     }
-    uint32_t used = (uint32_t)(inode.size / sizeof(clonkfs_dir_entry));
-    uint32_t slot_offset = used * sizeof(clonkfs_dir_entry);
-    if (slot_offset + sizeof(clonkfs_dir_entry) > sizeof(buf)) {
+
+    /* Reuse the first empty slot so removed entries do not permanently
+       consume directory space. */
+    uint32_t slot_count = (uint32_t)(sizeof(buf) / sizeof(clonkfs_dir_entry));
+    uint32_t slot = slot_count;
+    for (uint32_t i = 0U; i < slot_count; ++i) {
+        clonkfs_dir_entry existing;
+        memcpy(&existing, buf + (i * sizeof(clonkfs_dir_entry)), sizeof(existing));
+        if (existing.valid == 0U) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == slot_count) {
         return -1;
     }
-    memcpy(buf + slot_offset, entry, sizeof(*entry));
+
+    memcpy(buf + (slot * sizeof(clonkfs_dir_entry)), entry, sizeof(*entry));
     if (clonkfs_write_block_data(fs, inode.direct[0], buf) != 0) {
         return -1;
     }
-    inode.size += sizeof(clonkfs_dir_entry);
-    if (clonkfs_write_inode(fs, inode_id, &inode) != 0) {
-        return -1;
+
+    uint64_t new_size = (uint64_t)(slot + 1U) * sizeof(clonkfs_dir_entry);
+    if (new_size > inode.size) {
+        inode.size = new_size;
+        if (clonkfs_write_inode(fs, inode_id, &inode) != 0) {
+            return -1;
+        }
     }
     return 0;
 }
