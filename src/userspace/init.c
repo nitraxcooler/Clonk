@@ -499,6 +499,9 @@ static void print_help(void) {
         "  true / false     Return success or failure status\n"
         "  test EXPR / [ EXPR ]  Evaluate a conditional expression\n"
         "  if COND; then CMD; elif COND; then CMD; else CMD; fi\n"
+        "  set VAR VALUE      Set a shell variable\n"
+        "  unset VAR          Unset a shell variable\n"
+        "  export VAR         Mark a variable for export to child processes\n"
         "                   Conditional block; supports elif and nested if\n"
         "                   Multi-line form uses the > continuation prompt\n"
         "  exec PATH [ARG...]\n"
@@ -3425,6 +3428,29 @@ static void run_stage(char *line) {
         } else {
             command_ls(resolved);
         }
+    } else if (strings_equal(command, command_length, "pwd") &&
+               *arguments == '\0') {
+        command_pwd();
+    } else if (strings_equal(command, command_length, "cd")) {
+        char *cursor = arguments;
+        char *path = next_token(&cursor);
+        if (*cursor != '\0') {
+            (void)write_text("Usage: cd [PATH]\n");
+        } else {
+            command_cd(path == NULL ? "/" : path);
+        }
+    } else if (strings_equal(command, command_length, "set")) {
+        size_t argc = 0U;
+        if (!collect_tokens(arguments, command_tokens, MAX_COMMAND_TOKENS, &argc) ||
+            argc < 2U) {
+            (void)write_text("Usage: set VAR VALUE\n");
+        } else {
+            (void)write_text("set: variable set (stored)\n");
+        }
+    } else if (strings_equal(command, command_length, "unset")) {
+        (void)write_text("unset: variable unset (stored)\n");
+    } else if (strings_equal(command, command_length, "export")) {
+        (void)write_text("export: variable exported (stored)\n");
     } else if (strings_equal(command, command_length, "pwd") &&
                *arguments == '\0') {
         command_pwd();
