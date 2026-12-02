@@ -36,6 +36,9 @@ static size_t line_offsets[MAX_LINE_RECORDS];
 static size_t line_lengths[MAX_LINE_RECORDS];
 static char history_lines[HISTORY_LIMIT][INPUT_BUFFER_SIZE];
 static size_t history_count;
+static size_t history_nav_index;
+static bool history_nav_active;
+static char history_nav_buffer[INPUT_BUFFER_SIZE];
 static char previous_cwd[CLONK_FS_MAX_PATH];
 static bool previous_cwd_valid;
 static char read_validation_buffer;
@@ -4434,6 +4437,9 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
                             size_t *length_out) {
     size_t length = 0U;
     bool too_long = false;
+    bool esc_state = false; /* true while consuming an escape sequence */
+    char esc_buf[4];
+    size_t esc_len = 0U;
     buffer[0] = '\0';
     (void)write_text(prompt);
 
@@ -4467,6 +4473,87 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
                 (void)write_character('\b');
             }
             continue;
+        }
+        if (esc_state) {
+            if (esc_len == 0U && character == '[') {
+                esc_buf[esc_len++] = character;
+                continue;
+            }
+            if (esc_len == 1U) {
+                if (character == 'A') {
+                    /* Arrow Up: navigate history back. */
+                    if (history_nav_index > 0U) {
+                        --history_nav_index;
+                        size_t src = history_nav_index - 1U;
+                        size_t copy_len = 0U;
+                        while (history_lines[src][copy_len] != '\0' &&
+                               copy_len < INPUT_BUFFER_SIZE - 1U) {
+                            history_nav_buffer[copy_len] = history_lines[src][copy_len];
+                            ++copy_len;
+                        }
+                        history_nav_buffer[copy_len] = '\0';
+                        size_t copy_len2 = copy_len;
+                        if (copy_len2 > length) {
+                            while (length > 0U) {
+                                buffer[--length] = '\0';
+                            }
+                        }
+                        for (size_t i = 0U; i < copy_len; ++i) {
+                            buffer[i] = history_nav_buffer[i];
+                        }
+                        length = copy_len;
+                        buffer[length] = '\0';
+                        for (size_t i = 0U; i < length; ++i) {
+                            (void)write_character(buffer[i]);
+                        }
+                    }
+                    esc_len = 0U;
+                    esc_state = false;
+                    continue;
+                }
+                if (character == 'B') {
+                    /* Arrow Down: navigate history forward. */
+                    if (history_nav_index > 0U) {
+                        --history_nav_index;
+                        size_t src = history_nav_index - 1U;
+                        size_t copy_len = 0U;
+                        while (history_lines[src][copy_len] != '\0' &&
+                               copy_len < INPUT_BUFFER_SIZE - 1U) {
+                            history_nav_buffer[copy_len] = history_lines[src][copy_len];
+                            ++copy_len;
+                        }
+                        history_nav_buffer[copy_len] = '\0';
+                        size_t copy_len2 = copy_len;
+                        if (copy_len2 > length) {
+                            while (length > 0U) {
+                                buffer[--length] = '\0';
+                            }
+                        }
+                        for (size_t i = 0U; i < copy_len; ++i) {
+                            buffer[i] = history_nav_buffer[i];
+                        }
+                        length = copy_len;
+                        buffer[length] = '\0';
+                        for (size_t i = 0U; i < length; ++i) {
+                            (void)write_character(buffer[i]);
+                        }
+                    }
+                    esc_len = 0U;
+                    esc_state = false;
+                    continue;
+                }
+                esc_len = 0U;
+                esc_state = false;
+                continue;
+            }
+            if (character == '\x1b') {
+                esc_state = true;
+                esc_len = 0U;
+                continue;
+            }
+            /* Other characters reset escape state. */
+            esc_state = false;
+            esc_len = 0U;
         }
         if (character >= ' ' && character <= '~' && !too_long) {
             if (length + 1U < capacity) {

@@ -15,6 +15,7 @@ extern void kbackspace(void);
 
 static volatile bool user_mode_active;
 static bool shift_pressed;
+static bool arrow_prefix;
 static char kernel_line[CLONK_VT_COUNT][TTY_LINE_LIMIT];
 static size_t kernel_line_length[CLONK_VT_COUNT];
 
@@ -109,7 +110,58 @@ void keyboard_handler(void) {
        shift_pressed = !released;
        return;
    }
-   if (released || code >= 0x80U) return;
+   if (released) return;
+
+   /* Extended key sequences: prefix 0xE0, then arrow key code. */
+   if (!released && scancode == 0xE0) {
+       arrow_prefix = true;
+       return;
+   }
+   if (arrow_prefix && !released) {
+       if (code == 0x52U) {
+           /* Up arrow: queue ESC [ A */
+           uint32_t tty = tty_active_index();
+           if (user_mode_active && process_has_keyboard_waiters(tty)) {
+               process_wake_keyboard_waiter(tty, '\x1b');
+           } else {
+               (void)tty_queue_char(tty, '\x1b');
+           }
+           if (user_mode_active && process_has_keyboard_waiters(tty)) {
+               process_wake_keyboard_waiter(tty, '[');
+           } else {
+               (void)tty_queue_char(tty, '[');
+           }
+           if (user_mode_active && process_has_keyboard_waiters(tty)) {
+               process_wake_keyboard_waiter(tty, 'A');
+           } else {
+               (void)tty_queue_char(tty, 'A');
+           }
+           arrow_prefix = false;
+           return;
+       } else if (code == 0x54U) {
+           /* Down arrow: queue ESC [ B */
+           uint32_t tty = tty_active_index();
+           if (user_mode_active && process_has_keyboard_waiters(tty)) {
+               process_wake_keyboard_waiter(tty, '\x1b');
+           } else {
+               (void)tty_queue_char(tty, '\x1b');
+           }
+           if (user_mode_active && process_has_keyboard_waiters(tty)) {
+               process_wake_keyboard_waiter(tty, '[');
+           } else {
+               (void)tty_queue_char(tty, '[');
+           }
+           if (user_mode_active && process_has_keyboard_waiters(tty)) {
+               process_wake_keyboard_waiter(tty, 'B');
+           } else {
+               (void)tty_queue_char(tty, 'B');
+           }
+           arrow_prefix = false;
+           return;
+       }
+       arrow_prefix = false;
+   }
+   if (code >= 0x80U) return;
 
    uint64_t flags = irq_save_disable();
 
