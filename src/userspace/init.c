@@ -19,7 +19,7 @@
 #define MAX_VAR_NAME 64U
 #define MAX_VAR_VALUE CLONK_FS_MAX_PATH
 
-extern void kernel_panic(const char *reason);
+
 
 /* Shell variable table. */
 static char shell_var_names[MAX_SHELL_VARS][MAX_VAR_NAME];
@@ -3517,8 +3517,8 @@ static void run_stage(char *line) {
     if (strings_equal(command, command_length, "help")) {
         print_help();
     } else if (strings_equal(command, command_length, "panic")) {
-        /* Trigger a kernel panic for testing purposes. */
-        (void)kernel_panic("Testing kernel panic from shell");
+        /* Trigger a kernel panic for testing purposes via syscall. */
+        (void)syscall2(CLONK_SYS_PANIC, (uint64_t)(uintptr_t)"Testing kernel panic from shell", 0U);
     } else if (strings_equal(command, command_length, "echo")) {
         bool no_newline = arguments[0] == '-' && arguments[1] == 'n' &&
                           (arguments[2] == '\0' || arguments[2] == ' ' ||

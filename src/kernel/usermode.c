@@ -455,6 +455,12 @@ int64_t syscall_dispatch(const uint64_t *saved_registers) {
         }
         return 0;
     }
+    if (number == CLONK_SYS_PANIC) {
+        const char *reason = (const char *)(uintptr_t)arg1;
+        if (reason == NULL) reason = "Kernel Panic";
+        kernel_panic(reason);
+        return -1;
+    }
     int64_t filesystem_result;
     if (userfs_handle_syscall(process_current_userfs(), number, arg1, arg2,
                               arg3, address_space, &filesystem_result)) {

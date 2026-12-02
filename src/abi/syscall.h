@@ -30,6 +30,7 @@
 #define CLONK_SYS_GETPROCS  23
 #define CLONK_SYS_KILL      24
 #define CLONK_SYS_GETTIME   25
+#define CLONK_SYS_PANIC     26
 
 /* SPAWN: RDI = path, RSI = argv pointer array (optional), RDX = argc. */
 /* PIPE:  RDI = user uint64_t fds[2]; returns 0 and fills read/write fds. */
