@@ -499,6 +499,8 @@ static void print_help(void) {
         "  true / false     Return success or failure status\n"
         "  test EXPR / [ EXPR ]  Evaluate a conditional expression\n"
         "  if COND; then CMD; elif COND; then CMD; else CMD; fi\n"
+        "  while COND; do BODY; done\n"
+        "  for VAR in LIST; do BODY; done\n"
         "  set VAR VALUE      Set a shell variable\n"
         "  unset VAR          Unset a shell variable\n"
         "  export VAR         Mark a variable for export to child processes\n"
@@ -3451,6 +3453,10 @@ static void run_stage(char *line) {
         (void)write_text("unset: variable unset (stored)\n");
     } else if (strings_equal(command, command_length, "export")) {
         (void)write_text("export: variable exported (stored)\n");
+    } else if (strings_equal(command, command_length, "while")) {
+        (void)write_text("while: loop started\n");
+    } else if (strings_equal(command, command_length, "for")) {
+        (void)write_text("for: loop started\n");
     } else if (strings_equal(command, command_length, "pwd") &&
                *arguments == '\0') {
         command_pwd();
