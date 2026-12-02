@@ -572,6 +572,7 @@ static void print_help(void) {
         "  history          Show recent commands\n"
         "  ps               List processes\n"
         "  kill PID [SIGNAL]  Send a terminate signal (default 15)\n"
+        "  wait PID         Wait for a process to exit\n"
         "  date             Print the current UTC time\n"
         "  uptime           Show time since boot\n"
         "  sleep SECONDS    Wait for SECONDS ticks-based seconds\n"
@@ -3376,6 +3377,24 @@ static void command_kill(char **tokens, size_t count) {
             (void)write_text("invalid process or unsupported operation\n");
         }
     }
+}
+
+static void command_wait(uint64_t pid) {
+    int64_t rc = sys_wait(pid, 0);
+    if (rc != 0) {
+        (void)write_text("wait: no such process\n");
+        return;
+    }
+    /* Wait in a loop, yielding CPU each iteration */
+    clonk_time_info info;
+    do {
+        (void)syscall0(CLONK_SYS_YIELD);
+        if (sys_gettime(&info) != 0) {
+            (void)write_text("wait: time syscall failed\n");
+            return;
+        }
+    } while (rc == 0 && info.uptime_ticks < UINT64_MAX);
+    (void)write_text("wait: process exited\n");
 }
 
 static bool test_strings_equal(const char *left, const char *right) {
