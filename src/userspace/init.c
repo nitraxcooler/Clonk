@@ -3486,14 +3486,21 @@ static void run_stage(char *line) {
     } else if (strings_equal(command, command_length, "ls")) {
         char *cursor = arguments;
         char *path = next_token(&cursor);
+        /* Variable substitution: replace $NAME with the variable value. */
+        char substituted[CLONK_FS_MAX_PATH];
+        size_t sub_len = shvar_substitute(path, substituted, sizeof(substituted));
+        /* Use the substituted path for resolution. */
         char resolved[CLONK_FS_MAX_PATH];
-        if (path != NULL && *cursor != '\0') {
+        if (substituted[0] != '\0' && *cursor != '\0') {
             (void)write_text("Usage: ls [PATH]\n");
-        } else if (path == NULL) {
+        } else if (substituted[0] == '\0') {
             char cwd[CLONK_FS_MAX_PATH];
-            if (sys_getcwd(cwd, sizeof(cwd)) == 0) path = cwd;
+            if (sys_getcwd(cwd, sizeof(cwd)) == 0)
+                path = cwd;
+            else
+                path = "/";
             command_ls(path == NULL ? "/" : path);
-        } else if (!resolve_shell_path(path, resolved, sizeof(resolved))) {
+        } else if (!resolve_shell_path(substituted, resolved, sizeof(resolved))) {
             (void)write_text("ls: invalid path\n");
         } else {
             command_ls(resolved);
