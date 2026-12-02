@@ -24,18 +24,23 @@ bool waitqueue_has_waiters(const wait_queue *queue);
 bool waitqueue_contains(const wait_queue *queue, uint64_t pid);
 
 void process_keyboard_wait_init(void);
-bool process_has_keyboard_waiters(void);
+bool process_has_keyboard_waiters(uint32_t tty);
 bool process_block_current_on_keyboard_wait(uint64_t user_buffer, uint64_t *frame);
-void process_wake_keyboard_waiter(char character);
+void process_wake_keyboard_waiter(uint32_t tty, char character);
+uint32_t process_current_tty(void);
+void process_set_current_tty(uint32_t tty);
 
 bool process_manager_start_init(uint64_t address_space);
 uint64_t process_current_address_space(void);
 uint64_t process_current_pid(void);
 userfs_context *process_current_userfs(void);
+char *process_current_cwd(void);
 int64_t process_spawn_image(const void *image, size_t image_size);
 int64_t process_spawn_image_with_argv(const void *image, size_t image_size,
                                       const char *const argv[], int argc);
 int64_t process_wait(uint64_t pid, uint64_t status_address);
+size_t process_snapshot(clonk_process_info *entries, size_t capacity);
+int64_t process_kill(uint64_t pid, uint64_t signal);
 void process_request_yield(void);
 uint64_t *process_syscall_return(uint64_t *frame);
 uint64_t *process_timer_interrupt(uint64_t *frame);

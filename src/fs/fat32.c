@@ -300,19 +300,21 @@ typedef struct {
     char needle[13];
     uint8_t found_entry[32];
     int found;
+    uint32_t base_cluster;
     uint32_t parent_cluster;
     uint32_t entry_offset;
 } find_ctx;
 
 static int f32_find_cb(const uint8_t *e, uint32_t dir_cluster,
                        uint32_t entry_off, void *arg) {
+    (void)dir_cluster;
     find_ctx *c = (find_ctx *)arg;
     char ondisk[13];
     f32_format_name(e, ondisk, sizeof(ondisk));
     if (strcmp(c->needle, ondisk) == 0) {
         memcpy(c->found_entry, e, 32);
         c->found = 1;
-        c->parent_cluster = dir_cluster;
+        c->parent_cluster = c->base_cluster;
         c->entry_offset = entry_off;
         return 1;
     }
@@ -496,6 +498,7 @@ static int f32_vfs_open(vfs_mount *m, const char *path, vfs_file *out) {
         find_ctx ctx;
         memcpy(ctx.needle, comp, sizeof(ctx.needle));
         ctx.found = 0;
+        ctx.base_cluster = dir_cluster;
         ctx.parent_cluster = 0;
         ctx.entry_offset = 0;
         if (f32_walk_dir(fs, dir_cluster, f32_find_cb, &ctx) != 0) {
@@ -836,6 +839,7 @@ static int f32_vfs_create(vfs_mount *m, const char *path) {
     find_ctx ctx;
     memcpy(ctx.needle, needle, sizeof(ctx.needle));
     ctx.found = 0;
+    ctx.base_cluster = parent_cluster;
     if (f32_walk_dir(fs, parent_cluster, f32_find_cb, &ctx) != 0) return VFS_ERR_IO;
     if (ctx.found) return VFS_ERR_EXISTS;
 
@@ -877,6 +881,7 @@ static int f32_vfs_unlink(vfs_mount *m, const char *path) {
     find_ctx ctx;
     memcpy(ctx.needle, needle, sizeof(ctx.needle));
     ctx.found = 0;
+    ctx.base_cluster = parent_cluster;
     if (f32_walk_dir(fs, parent_cluster, f32_find_cb, &ctx) != 0) return VFS_ERR_IO;
     if (!ctx.found) return VFS_ERR_NOT_FOUND;
 
@@ -934,6 +939,7 @@ static int f32_vfs_rmdir(vfs_mount *m, const char *path) {
     find_ctx ctx;
     memcpy(ctx.needle, needle, sizeof(ctx.needle));
     ctx.found = 0;
+    ctx.base_cluster = parent_cluster;
     if (f32_walk_dir(fs, parent_cluster, f32_find_cb, &ctx) != 0) return VFS_ERR_IO;
     if (!ctx.found) return VFS_ERR_NOT_FOUND;
     if ((ctx.found_entry[0x0B] & ATTR_DIR) == 0U) return VFS_ERR_NOT_DIRECTORY;
@@ -975,6 +981,7 @@ static int f32_vfs_mkdir(vfs_mount *m, const char *path) {
     find_ctx ctx;
     memcpy(ctx.needle, needle, sizeof(ctx.needle));
     ctx.found = 0;
+    ctx.base_cluster = parent_cluster;
     if (f32_walk_dir(fs, parent_cluster, f32_find_cb, &ctx) != 0) return VFS_ERR_IO;
     if (ctx.found) return VFS_ERR_EXISTS;
 

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Track incremental development of the existing Clonk x86-64 kernel while preserving and reusing its PMM, VMM, IDT, panic, CLI, and Limine boot architecture. Clonk now has a bounded **Ring 3 process and round-robin scheduling foundation**, **filesystem-backed static ELF execution**, and a QEMU-validated **AHCI persistent FAT32 test path** alongside its heap, diagnostics, block-device, VFS, and FAT32 infrastructure. ClonkFS remains future work.
+Track incremental development of the existing Clonk x86-64 kernel while preserving and reusing its PMM, VMM, IDT, panic, CLI, and Limine boot architecture. Clonk now has a bounded **Ring 3 process and round-robin scheduling foundation**, **filesystem-backed static ELF execution**, a QEMU-validated **AHCI persistent FAT32 test path**, and **four framebuffer virtual terminals with per-console input routing** alongside its heap, diagnostics, block-device, VFS, and FAT32 infrastructure. ClonkFS remains future work.
 
 ## Scope & Context
 
@@ -12,10 +12,36 @@ This is a freestanding C kernel (no libc, no POSIX, no C++ RTTI/exceptions). Its
 - **VMM** (`src/kernel/vmm.[ch]`) — 4-level page tables (PML4→PDPT→PD→PT), page mapping and translation, user-page permissions/range validation, and private lower-half address spaces sharing supervisor-only kernel mappings.
 - **Panic** (`src/kernel/panic.[ch]`) — full-screen red Kernel Panic; `kernel_panic_exception()` and `kernel_panic_page_fault()` already exist. Page-fault path reads CR2 and shows fault address, raw error code, RIP, optional RSP — but does **not** decode the error-code bits nor dump general-purpose registers.
 - **IDT/ISR** (`src/arch/x86_64/idt.[ch]`, `isr.s`) — exception and timer stubs save resumable register frames; Ring 3 exceptions terminate the current task, Ring 0 exceptions use the panic path, and PIT ticks schedule only from user frames.
-- **CLI** — keyboard input is handled in `src/drivers/keyboard/keyboard.c`;
+- **CLI/TTY** — keyboard input and virtual-console switching are handled in
+  `src/drivers/keyboard/keyboard.c`; per-console input queues live in
+  `src/kernel/tty.c`; the framebuffer screen buffers live in `src/kernel/vt.c`;
   command dispatch and VFS-backed file commands live in `src/shell/shell.c`.
 - **Build** — GNU Make + Clang + custom `linker.lds`; QEMU test via `make clean` / `make` / `make run` (headless serial output currently).
 - **Userspace** (`src/kernel/elf.c`, `src/kernel/process.c`, `src/kernel/usermode.c`, `src/arch/x86_64/gdt.c`, `src/arch/x86_64/usermode.s`) — GDT/TSS privilege transition, bounded ELF64 `ET_EXEC` loading, separate task address spaces/stacks, a PIT/PIC round-robin scheduler, and `/init` plus bundled child tests using `int 0x80`.
+
+## Virtual terminals — implemented foundation and limits
+
+Clonk keeps four framebuffer virtual terminals. `tty1` is the kernel console,
+`tty2` is the controlling console for `/init`, and `tty3`/`tty4` are available
+as preserved blank consoles. Boot messages stay on `tty1`; immediately before
+launching `/init`, the kernel switches the visible framebuffer to `tty2`.
+`F1` through `F4` switch the active console.
+
+Each virtual terminal owns a character/color grid and cursor state. Switching
+consoles redraws the active framebuffer from that grid instead of clearing or
+overwriting another console's screen. Kernel output (`kprint`/`kputc`) writes
+to the active console, while userspace `WRITE` and `CLEAR` write to the calling
+process's controlling console. Each process records its console at creation and
+children inherit it, so output from a background child remains on its own VT
+even while another VT is visible.
+
+Keyboard input is queued per console, and keyboard waiters are also tracked per
+console. A character typed on the visible VT wakes a waiting process on that
+same VT; characters typed on the kernel VT are preserved for the kernel line
+editor and are replayed after `/init` exits. This is Unix-like console
+separation, not POSIX session management: there are no foreground process
+groups, session leaders, scrollback buffers, or separate login processes yet,
+and the kernel shell still becomes interactive only after `/init` exits.
 
 ## Userspace bring-up — implemented foundation and limits
 
@@ -25,9 +51,11 @@ The kernel installs its own GDT and 64-bit TSS. Ring 3 uses selectors `0x1b`
 is defined in `src/abi/syscall.h`: syscall ID in `RAX`, arguments in `RDI`,
 `RSI`, and `RDX`, and signed return value in `RAX`. The established syscall
 numbers are unchanged: console `WRITE=1`, `EXIT=2`, keyboard `READ=3`, and
-`CLEAR=4`. `WRITE` validates up to 256 bytes and writes to the framebuffer and
-COM1; `READ` validates a writable one-byte user buffer and blocks until a
-queued keyboard character is available; `CLEAR` takes no arguments; `EXIT`
+`CLEAR=4`. `WRITE` validates up to 256 bytes, writes to the calling process's
+virtual terminal, and mirrors bytes to COM1; `READ` validates a writable
+one-byte user buffer, consumes an already queued character from the calling
+process's virtual terminal, and otherwise blocks on that terminal's keyboard
+wait queue; `CLEAR` clears the calling process's virtual terminal; `EXIT`
 returns from `/init` or records a child exit status. `READ` still waits inside
 kernel code; timer rescheduling from Ring 0 is deferred to a safe syscall
 return, so a task waiting for keyboard input can delay other runnable tasks.
@@ -59,14 +87,27 @@ descriptor context; task switches occur only through saved Ring 3 interrupt
 or syscall-return frames.
 
 `/init` preserves `help`, `echo`, `clear`, `version`, and `exit`, and adds
-`ls [PATH]`, `cat PATH`, `touch PATH`, `write PATH TEXT`, `rm PATH`, and
-`mkdir PATH`. `ls` defaults to `/`; `touch` creates a missing file without
-truncating an existing one; `write` creates if needed, explicitly truncates,
-then writes the remaining text while preserving spaces within it; `rm`
-removes files but rejects directories; `mkdir` requires an existing parent;
-`rmdir` removes only empty directories.
-The line buffer allows at most 511 characters. All commands use the syscall
-interface and mounted VFS rather than filesystem backend internals.
+`pwd`, `cd [PATH|-]`, `ls [PATH]`, `cat FILE...`, `touch PATH`, `write PATH TEXT`,
+`rm [-r] PATH`, `mkdir [-p] PATH`, `rmdir PATH`, and `exec PATH [ARG...]`.
+It also provides a Unix-like utility batch implemented directly over the
+filesystem ABI: `uname`, `printf`, `seq`, `wc`, `head`, `tail`, `grep`, `sort`,
+`uniq`, `rev`, `nl`, `strings`, `tr`, `cut`, `diff`, `basename`, `dirname`,
+`cp`, `mv`, and `history`. `echo -n` suppresses its trailing newline, and
+`cd -` returns to the previous directory. Paths may be relative to the current
+directory, and `exec` passes its arguments to the new process. `ls` defaults to
+the current directory; `touch` creates a missing file without truncating an
+existing one; `write` creates if needed, explicitly truncates, then writes the
+remaining text while preserving spaces within it; `rm` removes files but
+rejects directories unless `-r` is given; `mkdir -p` creates missing parent
+directories; `rmdir` removes only empty directories.
+
+These utilities are in-process commands using the bounded syscall interface and
+mounted VFS rather than filesystem backend internals. They are not full POSIX
+implementations: there are no pipes or redirection, regular-expression `grep`,
+permissions/users, signals, job control, networking, or external binaries.
+File filters buffer at most 16 KiB, `sort` tracks at most 1024 lines, and
+recursive removal snapshots at most 64 directory entries before deleting them.
+The line buffer allows at most 511 characters.
 
 The default FAT32 root comes from the `ramdisk0` Limine module and remains
 writable-in-memory but volatile. The separate `make run-ahci` configuration
@@ -149,8 +190,10 @@ paths. The standard image is regenerated from the ELF build outputs. The AHCI
 image is generated with the same files when it does not already exist; an
 existing persistent AHCI test image is preserved.
 
-There is no dynamic linker, PIE, shared libraries, argv/env setup, libc, seek,
-or POSIX compatibility. FAT32 retains its 8.3 filename restrictions. The
+There is no dynamic linker, PIE, shared libraries, environment setup, libc,
+seek, or POSIX compatibility. Argument vectors are passed to spawned ELF
+programs on the initial user stack. FAT32 retains its 8.3 filename
+restrictions. The
 single-CPU scheduler remains non-preemptible while executing kernel code. NX
 protection is enabled when supported by the CPU; processors without NX cannot
 enforce non-executable data pages. Physical hardware has not been tested. The
@@ -187,14 +230,17 @@ An exception in a child records `-(128 + vector)` and leaves other tasks
 runnable; Ring 0 exceptions continue to use the kernel panic path.
 
 The process ABI keeps the established syscall IDs unchanged and adds
-`SPAWN=13`, `WAIT=14`, `YIELD=15`, and `GETPID=16` in `src/abi/syscall.h`.
-`SPAWN` accepts a normalized filesystem path and loads the regular file via
-VFS; the scheduler test programs and malformed image are FAT32 files, not
-spawnable Limine modules. General argument vectors and environment setup are
-not implemented. `WAIT` takes a child PID and an optional validated writable
-status pointer. `YIELD` requests a scheduling decision, and
-`GETPID` returns the current PID. The process table and resource limits return
-errors rather than exposing kernel objects to userspace.
+`SPAWN=13`, `WAIT=14`, `YIELD=15`, `GETPID=16`, `GETCWD=17`, and `CHDIR=18` in
+`src/abi/syscall.h`. `SPAWN` accepts a normalized filesystem path and loads the
+regular file via VFS; the scheduler test programs and malformed image are FAT32
+files, not spawnable Limine modules. `SPAWN` optionally accepts an array of
+user string pointers plus an argument count; the kernel validates and copies
+them before constructing a conventional `argc`/`argv`/NULL layout on the new
+task's initial user stack. Environment setup is not implemented. `WAIT` takes a
+child PID and an optional validated writable status pointer. `YIELD` requests a
+scheduling decision, and `GETPID` returns the current PID. The process table
+and resource limits return errors rather than exposing kernel objects to
+userspace.
 
 The `/init` `run` command is a regression harness. It checks invalid paths,
 malformed ELF rejection, invalid PIDs and output buffers, and syscall
@@ -208,6 +254,14 @@ exception 6/status `-134`, and all slots being reusable afterward. Existing
 userspace filesystem commands, the kernel-shell self-tests, and `/init`'s
 return to the kernel shell also passed in QEMU. These tests are not a formal
 memory-safety proof or physical-hardware validation.
+
+A separate QEMU command-batch run exercised the expanded `/init` utilities on
+the ClonkFS RAM-disk root. It verified system information, formatted output,
+sequences, history, path helpers, line/word/byte counts, head/tail, substring
+grep, sort/uniq/rev/nl/strings, character translation, field extraction,
+diff, recursive directory creation and removal, relative-path copy/move, and
+filesystem error reporting. The earlier argv, per-process CWD, relative-path,
+scheduler, and virtual-terminal regression scripts also passed afterward.
 
 The filesystem execution milestone was also exercised interactively in QEMU:
 `exec /HELLO.ELF` printed its greeting and returned status 0, repeated
@@ -620,8 +674,323 @@ Physical SATA hardware and other controllers remain unvalidated.
 9. ClonkFS spec (`docs/clonkfs.md`) finalized; implement format/mount/create/write/read/list/delete; corrupt-input tests.
 10. Integration pass: `make clean && make`; boot; run full self-test battery + CLI suites; update `docs/*` and `README.md`; commit in focused reviewable stages.
 
+## Userspace ABI: descriptors, pipes, processes, and time (2026-11-30)
+
+The kernel now exposes a generalized 16-slot descriptor table. Descriptors are
+1-based: fd 1/2/3 are standard input/output/error console handles and
+filesystem or pipe allocations begin at fd 4. File descriptions are
+reference-counted, so `DUP2` and process spawning can share them safely.
+
+New syscalls:
+
+```text
+19 PIPE       uint64_t fds[2] output
+20 DUP2       old fd, new fd
+21 READ_FD    fd, buffer, length
+22 WRITE_FD   fd, buffer, length
+23 GETPROCS   clonk_process_info[8], capacity
+24 KILL       pid, signal (terminate-only)
+25 GETTIME    clonk_time_info*, 0
+```
+
+`SPAWN` inherits every in-use non-reserved descriptor. `KILL` accepts signals
+1..31 but only implements termination; it rejects pid 0, pid 1, and self-kills.
+`GETPROCS` reports pid, parent pid, state, tty, and exit status for at most
+eight processes. `GETTIME` combines the Limine boot timestamp with PIT ticks
+at 100 Hz. `CLONK_FS_OPEN_APPEND` was added so `>>` does not need a seek
+syscall.
+
+The `/init` shell now supports `<`, `>`, `>>`, and `|`. Pipelines run their
+stages sequentially rather than concurrently: each stage completes with its
+stdout attached to one bounded, nonblocking 4 KiB kernel pipe, then the next
+stage reads that pipe as stdin. Output beyond the pipe capacity is not retried.
+Standard input and output are saved and restored around every command line so
+a failed redirection cannot detach the prompt from the console. File filters
+such as `cat`, `wc`, `grep`, `sort`, `head`, and `tail` read standard input
+when no file path is supplied.
+
+New shell commands: `ps`, `kill PID [SIGNAL]`, `date`, and `spawn PATH
+[ARG...]`. `spawn` starts an ELF without waiting and is useful with `ps` and
+`kill`. A small `IDLE.ELF` test program was added to the FAT32 fixture to give
+terminate-only `kill` a stable target.
+
+QEMU verification (2026-11-30):
+
+- New `test_abi.py` verified help, `ps`, `date`, file redirection, append
+  redirection, input redirection, `cat | wc`, `cat | grep`, `seq | tail`,
+  `spawn`, no-such-process `kill`, and zombie state after a real `kill`.
+- All existing regressions passed: argv, command batch, kernel-shell relative
+  paths, per-process CWD, pwd/cd, relative paths, rm debug, scheduler `run`,
+  virtual terminals, and userspace pwd/cd.
+- The keyboard driver was corrected to apply Shift to punctuation as well as
+  letters, which is required to type `>` and `|` on real hardware.
+
+## Unix parity utilities: time, waiting, and byte inspection (2026-11-30)
+
+Four more `/init` utilities were added on top of the descriptor and time ABI:
+
+```text
+uptime           Report uptime as days and zero-padded HH:MM:SS
+sleep SECONDS    Yield until GETTIME uptime_ticks advances by SECONDS * rate
+tee [-a] FILE... Copy stdin to stdout and to one or more files
+hexdump [FILE]   Print 16-byte offset/hex/ASCII rows (stdin when FILE omitted)
+```
+
+`sleep` polls `GETTIME` and calls `YIELD` while waiting, so it uses the real
+100 Hz PIT tick count instead of a fabricated delay. It rejects non-numeric or
+overflowing durations. `tee` uses `CLONK_FS_OPEN_APPEND` for `-a` and otherwise
+truncates; it chunks file writes at the kernel's 512-byte transfer limit.
+`hexdump` follows the familiar `hexdump -C` layout with a final total-length
+line. The date and uptime clocks now use zero padding, so single-digit fields
+render as `01` rather than ` 1`.
+
+QEMU verification (2026-11-30):
+
+- New `test_parity2.py` checked help text, `uptime` formatting, a timed
+  `sleep 2`, `tee` and `tee -a` through pipelines, `hexdump` of a file and of
+  stdin via `<`, and `hexdump` offsets across two 16-byte rows.
+- All 12 QEMU regressions passed after the change, including the ABI, argv,
+  command, kernel-shell, CWD, path, rm, scheduler, tty, and parity scripts.
+
+## Unix parity utilities: line comparison and text shaping (2026-11-30)
+
+The next shell-only batch adds four sorted/text utilities with no new kernel
+ABI:
+
+```text
+comm FILE1 FILE2          Compare sorted files: unique-A, unique-B, common
+join FILE1 FILE2          Join sorted files on the first blank-delimited field
+fold [-w WIDTH] [FILE]    Byte-fold lines to WIDTH (default 80)
+expand [-t TABSTOP] [FILE] Expand tabs to spaces at TABSTOP (default 8)
+```
+
+`comm` and `join` reuse the existing `next_line` and `compare_slices` helpers
+and the two 16 KiB text buffers. `join` is deliberately one-to-one: repeated
+keys are not cross-produced, and unmatched lines are skipped. `fold` is a byte
+fold rather than word wrapping; `expand` resets its column counter at each
+newline. Both read stdin when no file is supplied.
+
+QEMU verification (2026-11-30):
+
+- New `test_parity3.py` checked `comm`'s three columns, `join` on tab-separated
+  sorted files, `fold -w 4` from both a file and a pipeline, and `expand -t 4`
+  from both a file and a pipeline.
+- All 13 QEMU regressions pass after the change.
+
+## Shell-only parity and filesystem correctness fixes (2026-12-01)
+
+The next batch stayed entirely in `/init` and added five small utilities:
+
+```text
+tac [FILE]                    Print lines in reverse order
+paste FILE1 FILE2             Merge two files line by line with a tab
+unexpand [-t TABSTOP] [FILE]  Convert leading space runs back to tabs
+true / false                  No-output status placeholders
+```
+
+`tac` reuses the line-offset arrays from `sort`; `paste` interleaves two files
+until both are exhausted; `unexpand` tracks the column so it only converts
+space runs that land on a tab stop. At this point `true` and `false` produced
+no output but did not yet set an exit status; that was added in the later
+shell exit-status milestone.
+
+Two real bugs found during verification were also fixed:
+
+- The `/init` filesystem self-test opened only the non-reserved descriptor
+  slots but still closed all slots, calling `fs_close(0)` on unused entries and
+  always reporting failure. The close loop now uses the same bound as the
+  open loop.
+- FAT32 directory entries beyond the first cluster stored the *current*
+  cluster in `find_ctx.parent_cluster` while `entry_offset` was absolute.
+  `f32_read_dir_entry`/`f32_write_dir_entry` then skipped past the end of the
+  FAT chain, so unlinking such a file failed with I/O error. `find_ctx` now
+  records the directory's base cluster, and the callback uses it for every
+  open/create/unlink/rmdir/mkdir lookup.
+
+QEMU verification (2026-12-01):
+
+- New `test_parity4.py` checked `tac` from a file and a pipeline, `paste`,
+  an `expand` → `unexpand` tab round trip from both a file and a pipeline,
+  and that `true`/`false` precede a normal command without output.
+- Both boot-time self-tests now report passed on ClonkFS and on FAT32/AHCI.
+- All 14 QEMU regression scripts pass.
+
+## Unix parity options for filtering and sorting (2026-12-02)
+
+This batch kept the work in `/init` but filled in the option gaps that made
+the existing text tools awkward to use:
+
+```text
+grep [-ivncl] PATTERN FILE...  -i ignore case, -v invert, -n line numbers,
+                               -c match count, -l files with matches
+sort [-nruf] [FILE]            -n numeric, -r reverse, -u unique, -f fold case
+uniq [-cdui] [FILE]            -c prefix counts, -d duplicates only,
+                               -u unique only, -i ignore case
+cut [-s] [-d DELIM] -f LIST [FILE]  -f accepts 1, 1,3, 2-4, 3-
+```
+
+`grep` now prefixes `path:` when more than one file is given, matching normal
+shell behavior. An empty pattern matches every line. `sort -n` parses optional
+signs and surrounding whitespace, treating non-numeric lines as zero; `-u`
+removes adjacent equal keys after the sort. `uniq -c` uses the conventional
+seven-character count column. `cut -f` accepts comma-separated fields and
+ranges, emits selected fields in input order, prints lines with no delimiter
+unchanged, and skips them with `-s`.
+
+QEMU verification (2026-12-02):
+
+- New `test_parity5.py` checked numeric/reverse/unique/fold sorting, all four
+  `uniq` modes including padded counts, `grep` inversion, numbering, counting,
+  case folding, and multi-file prefixes, plus `cut` field lists, ranges, and
+  `-s` on lines without a delimiter.
+- All 15 QEMU regression scripts pass.
+
+## Numeric and path inspection utilities (2026-12-02)
+
+The next shell-only batch added five small commands that make arithmetic,
+byte inspection, and path handling easier without new kernel ABI:
+
+```text
+factor NUMBER...   Print prime factors (trial division, up to 10^12)
+expr A OP B        Integer arithmetic: + - * / % and = != < <= > >=
+expr LENGTH STRING Print the byte length of STRING
+od [-c] [FILE]     Dump bytes as octal (default) or characters (-c)
+realpath PATH...   Print normalized absolute paths
+unlink FILE        Remove one file without tree recursion
+```
+
+`factor` reports invalid input per argument and refuses numbers above
+`FACTOR_MAX` rather than guessing primality outside the trial-division range.
+`expr` uses 128-bit intermediates for `+`, `-`, and `*` so signed overflow is
+reported instead of wrapping; division and modulo check for zero and the
+`INT64_MIN / -1` case. `od` shares the existing 16 KiB stream buffer with the
+other text tools. `realpath` reuses the shell's `resolve_shell_path`
+normalizer, which collapses `.` and `..`, and it verifies the result exists
+before printing it. `unlink` is the single-file form of `rm`.
+
+QEMU verification (2026-12-02):
+
+- New `test_parity6.py` checked multi-argument `factor`, arithmetic and
+  comparison `expr`, `expr length`, octal and character `od` output,
+  normalization through `realpath`, and `unlink` on both files and directories.
+- All 16 QEMU regression scripts pass.
+
+## Shell exit status and control flow (2026-12-02)
+
+The shell now tracks a command exit status and uses it to chain commands:
+
+```text
+test EXPR / [ EXPR ]   Evaluate a conditional expression
+;                      Always run the next command
+&&                     Run the next command only on success (status 0)
+||                     Run the next command only on failure (non-zero)
+```
+
+`command_status` holds the status of the most recently executed command.
+Filesystem and redirection failures, unknown commands, usage errors, and
+`false` set it non-zero; `true`, successful commands, and satisfied tests set
+it to zero. `exec` now propagates the waited child's exit status, so
+`exec /EXIT.ELF || echo failed` observes status 42 from the child.
+
+`test` supports path checks (`-e`, `-f`, `-d`), string checks (`-z`, `-n`,
+`=`, `!=`), integer comparisons (`-eq`, `-ne`, `-lt`, `-le`, `-gt`, `-ge`),
+single-string truth, and `!` negation. `[` is the same evaluator with a
+required trailing `]`. Path checks open the target and use `fs_readdir` to
+distinguish a directory from a regular file; they do not add a new stat
+syscall.
+
+Control operators are split left to right at the top level before each
+segment is handed to the existing pipeline/redirection executor. A skipped
+segment does not execute and leaves the previous status untouched, so
+`false && echo skipped || echo recovered` prints only `recovered`.
+
+QEMU verification (2026-12-02):
+
+- New `test_parity7.py` checked every `test`/`[` operator form, missing `]`,
+  `&&`/`||` short-circuiting, `;` sequencing, mixed chains, and failure status
+  from invalid or missing ELF paths.
+- New `test_shell_exec_status.py` ran against the FAT32/AHCI image and verified
+  exact child-status propagation for status 0 and status 42, including chains
+  such as `true && exec /HELLO.ELF && echo chain-zero`.
+- All 18 QEMU regression scripts pass; both boot-time self-tests pass on
+  ClonkFS and FAT32/AHCI.
+
+## Conditional blocks in the shell (2026-12-02)
+
+`if` supports a flat, single-level conditional block in both forms:
+
+```text
+if COND; then CMD...; else CMD...; fi
+```
+
+```text
+if COND
+then
+    CMD...
+else
+    CMD...
+fi
+```
+
+The multi-line form is driven by `control_block_complete`, which counts `if`
+and `fi` statements; until the count balances, the shell prompts with `> ` and
+appends each line to a 2 KiB `control_buffer`. Single-line and multi-line input
+converge on `execute_control_block`, which splits the block into `;`/newline
+separated statements with `split_control_statements`.
+
+Conditions and branch bodies are passed back through `execute_line`, so they
+inherit pipelines, `<`/`>`/`>>` redirection, `test`/`[`, and `&&`/`||`
+chaining. `if` records the status of the last branch command it ran; if no
+branch command runs (for example `if false; then echo x; fi`) it sets status 0.
+Statements after `fi` on the same line are executed in order.
+
+Limitations are explicit rather than silent:
+
+- Nested `if` reports `if: nested if is not supported`.
+- `elif` reports `if: elif is not supported`.
+- A `fi` followed by control operators is not parsed as a compound command; use
+  a `;` before any trailing command, which the statement splitter handles.
+
+QEMU verification (2026-12-02):
+
+- New `test_if.py` checked single-line true/false branches, `else`, multiple
+  commands in a branch, `[` conditions, `&&` inside conditions and bodies,
+  pipelines inside branches, the split multi-line form, file-existence
+  conditions, nested-if rejection, and trailing commands after `fi`.
+- All 19 QEMU regression scripts pass; both boot-time self-tests still pass on
+  ClonkFS and FAT32/AHCI.
+
 ## Deferred / Honest limitations
 
+- Pipeline stages are sequential, not concurrent. A stage that writes more
+  than 4 KiB before the next stage runs will lose the excess output because
+  kernel pipes are bounded and writes are nonblocking.
+- Signals are terminate-only. Catchable handlers, `SIGINT`/`SIGSTOP` behavior,
+  job control, and process groups remain unimplemented.
+- `ps` is capped at eight entries to match the current process table.
+- `uptime` intentionally omits user counts and load averages because Clonk has
+  neither user accounts nor a load-average sampler; printing them would be fake.
+- `tee`, `hexdump`, `fold`, `expand`, `tac`, and `unexpand` buffer at most
+  16 KiB, matching the other text filters. Console stdin has no EOF signal,
+  so running `tee FILE` interactively without a pipe or `<` redirection
+  returns immediately instead of waiting for input.
+- `true` and `false` set exit status 0 and 1 respectively. `if`/`then`/`else`/
+  `fi` now exists, but `while`, `for`, `case`, `$?`, `{ ... }` grouping, and
+  subshell syntax remain unimplemented. Nested `if` and `elif` are rejected.
+  Quoting is not implemented, so an argument cannot contain spaces and
+  operators are always interpreted as shell syntax.
+- `sort` is an insertion sort over at most 1024 lines from a 16 KiB buffer.
+  It is intended for small shell pipelines, not large datasets.
+- `cut` selects at most 256 fields; higher field numbers in a list are ignored.
+- `factor` uses trial division and rejects inputs above 10^12 instead of
+  pretending to factor arbitrary 64-bit values.
+- `expr` is integer-only (plus `length`) and has no parenthesized or chained
+  expressions. `realpath` requires the target to exist and has no symbolic
+  links to resolve.
+- ClonkFS directories currently occupy a single data block. Creating enough
+  new root entries to fill that block fails with a filesystem I/O error;
+  multi-block directory growth remains future work.
+- `join` is one-to-one and does not cross-produce duplicate keys.
 - Long filenames: optional, only if time permits; default to clean 8.3 that can be extended (`docs/fat32.md`).
 - Other physical storage/controller drivers and configurations beyond the
   tested QEMU ICH9 AHCI setup remain deferred and unvalidated.

@@ -50,8 +50,10 @@ C_SOURCES = \
     src/kernel/vmm.c \
     src/kernel/elf.c \
     src/kernel/process.c \
+    src/kernel/time.c \
     src/kernel/usermode.c \
     src/kernel/tty.c \
+    src/kernel/vt.c \
     src/kernel/userfs.c \
     src/kernel/usercopy.c \
     src/kernel/heap.c \
@@ -89,6 +91,9 @@ USER_SCHED_B = $(BUILD_DIR)/userspace/sched-b.elf
 USER_SCHED_FAULT = $(BUILD_DIR)/userspace/sched-fault.elf
 USER_EXEC_HELLO = $(BUILD_DIR)/userspace/exec-hello.elf
 USER_EXEC_EXIT = $(BUILD_DIR)/userspace/exec-exit.elf
+USER_CWD_TEST = $(BUILD_DIR)/userspace/cwd-test.elf
+USER_ARGV_TEST = $(BUILD_DIR)/userspace/argv-test.elf
+USER_IDLE_TEST = $(BUILD_DIR)/userspace/idle-test.elf
 FATIMG_SRC = tools/make_fat32_img.py
 FATIMG = $(BUILD_DIR)/fat32.img
 CLONKFS_IMG_SRC = tools/make_clonkfs_img.py
@@ -96,10 +101,13 @@ CLONKFS_IMG = $(BUILD_DIR)/clonkfs.img
 FATIMG_PROGRAMS = --hello-elf $(USER_EXEC_HELLO) --exit-elf $(USER_EXEC_EXIT) \
                   --sched-a-elf $(USER_SCHED_A) --sched-b-elf $(USER_SCHED_B) \
                   --fault-elf $(USER_SCHED_FAULT) --input-test-elf $(USER_INPUT_TEST) \
+                  --cwd-elf $(USER_CWD_TEST) --argv-elf $(USER_ARGV_TEST) \
+                  --idle-elf $(USER_IDLE_TEST) \
                   --bad-elf src/userspace/sched-invalid.img
 FATIMG_PROGRAM_FILES = $(USER_EXEC_HELLO) $(USER_EXEC_EXIT) \
                        $(USER_SCHED_A) $(USER_SCHED_B) $(USER_SCHED_FAULT) \
-                       $(USER_INPUT_TEST) src/userspace/sched-invalid.img
+                       $(USER_INPUT_TEST) $(USER_CWD_TEST) $(USER_ARGV_TEST) \
+                       $(USER_IDLE_TEST) src/userspace/sched-invalid.img
 AHCI_TEST_IMAGE = $(BUILD_DIR)/ahci-test.img
 AHCI_TEST_SECTORS = 131072
 AHCI_ISO = $(BUILD_DIR)/clonk-ahci.iso
@@ -145,6 +153,18 @@ $(BUILD_DIR)/userspace/exec-exit.o: src/userspace/exec_exit.c src/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
+$(BUILD_DIR)/userspace/cwd-test.o: src/userspace/cwd_test.c src/abi/syscall.h
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+
+$(BUILD_DIR)/userspace/argv-test.o: src/userspace/argv_test.c src/abi/syscall.h
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+
+$(BUILD_DIR)/userspace/idle-test.o: src/userspace/idle_test.c src/abi/syscall.h
+	mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+
 $(BUILD_DIR)/userspace/input-test.o: src/userspace/input_test.c src/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
@@ -154,6 +174,18 @@ $(USER_EXEC_HELLO): $(BUILD_DIR)/userspace/exec-hello.o src/userspace/linker.lds
 	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
 
 $(USER_EXEC_EXIT): $(BUILD_DIR)/userspace/exec-exit.o src/userspace/linker.lds
+	mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+
+$(USER_CWD_TEST): $(BUILD_DIR)/userspace/cwd-test.o src/userspace/linker.lds
+	mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+
+$(USER_ARGV_TEST): $(BUILD_DIR)/userspace/argv-test.o src/userspace/linker.lds
+	mkdir -p $(dir $@)
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+
+$(USER_IDLE_TEST): $(BUILD_DIR)/userspace/idle-test.o src/userspace/linker.lds
 	mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
 

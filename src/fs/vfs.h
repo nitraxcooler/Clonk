@@ -98,4 +98,10 @@ int      vfs_unlink(const char *path);
 int      vfs_mkdir(const char *path);
 int      vfs_rmdir(const char *path);
 
+/* Path resolution. `cwd` is the caller's absolute current directory. */
+int      vfs_resolve_path(const char *path, const char *cwd,
+                          char *out, size_t cap);
+int      vfs_chdir(const char *path, const char *cwd,
+                   char *new_cwd, size_t cap);
+
 #endif

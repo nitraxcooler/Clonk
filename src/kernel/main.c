@@ -2,7 +2,6 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include "boot/limine.h"
-#include "graphics/font.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/io.h"
@@ -11,6 +10,9 @@
 #include "kernel/usermode.h"
 #include "kernel/elf.h"
 #include "kernel/heap.h"
+#include "kernel/tty.h"
+#include "kernel/vt.h"
+#include "kernel/time.h"
 #include "kernel/blockdev.h"
 #include "fs/vfs.h"
 #include "fs/fat32.h"
@@ -130,76 +132,16 @@ volatile struct limine_module_request limine_module_request = {
     .revision = 0
 };
 
-static struct limine_framebuffer *fb;
-static uint32_t cursor_x = 10;
-static uint32_t cursor_y = 10;
+__attribute__((used, section(".requests")))
+volatile struct limine_date_at_boot_request limine_date_at_boot_request = {
+    .id = LIMINE_DATE_AT_BOOT_REQUEST_ID,
+    .revision = 0
+};
+
 static fat32_fs boot_fat32;
 
-void draw_char(char c, uint32_t x, uint32_t y, uint32_t fg_color, uint32_t bg_color) {
-    if ((unsigned char)c > 127) return;
-    if (x > fb->width || fb->width - x < 8 ||
-        y > fb->height || fb->height - y < 16) return;
-
-    volatile uint32_t *fb_ptr = (volatile uint32_t *)fb->address;
-    uint32_t pitch_pixels = fb->pitch / 4;
-
-    for (int row = 0; row < 16; row++) {
-        uint8_t glyph_row = font8x16[(unsigned char)c][row];
-        for (int col = 0; col < 8; col++) {
-            uint32_t pixel_color = (glyph_row & (1 << (7 - col))) ? fg_color : bg_color;
-            fb_ptr[(y + row) * pitch_pixels + (x + col)] = pixel_color;
-        }
-    }
-}
-
-static void scroll_console(void) {
-    uint32_t pitch_pixels = fb->pitch / 4;
-    volatile uint32_t *pixels = (volatile uint32_t *)fb->address;
-    if (fb->height > 18) {
-        for (uint32_t y = 0; y + 18 < fb->height; ++y) {
-            for (uint32_t x = 0; x < pitch_pixels; ++x) {
-                pixels[y * pitch_pixels + x] = pixels[(y + 18) * pitch_pixels + x];
-            }
-        }
-        for (uint32_t y = fb->height - 18; y < fb->height; ++y) {
-            for (uint32_t x = 0; x < pitch_pixels; ++x) {
-                pixels[y * pitch_pixels + x] = 0;
-            }
-        }
-    } else {
-        for (uint32_t i = 0; i < pitch_pixels * fb->height; ++i) {
-            pixels[i] = 0;
-        }
-        cursor_y = 0;
-        return;
-    }
-    cursor_y = cursor_y >= 18 ? cursor_y - 18 : 0;
-}
-
-static void keep_cursor_visible(void) {
-    if (fb->height <= 16) {
-        cursor_y = 0;
-        return;
-    }
-    while (cursor_y + 16 > fb->height) {
-        scroll_console();
-    }
-}
-
 void kputc(char c, uint32_t fg_color) {
-    if (c == '\n') {
-        cursor_x = 10;
-        cursor_y += 18;
-        keep_cursor_visible();
-    } else {
-        draw_char(c, cursor_x, cursor_y, fg_color, 0x000000);
-        cursor_x += 8;
-        if (cursor_x >= fb->width - 10) {
-            cursor_x = 10;
-            cursor_y += 18;
-            keep_cursor_visible();
-        }
-    }
+    vt_putc_active(c, fg_color);
 }
 
 void kprint(const char *str, uint32_t fg_color) {
@@ -210,19 +152,11 @@ void kprint(const char *str, uint32_t fg_color) {
 }
 
 void kbackspace(void) {
-    if (cursor_x >= 18) {
-        cursor_x -= 8;
-        draw_char(' ', cursor_x, cursor_y, 0x000000, 0x000000);
-    }
+    vt_backspace_active();
 }
 
 void kclear(void) {
-    volatile uint32_t *fb_ptr = (volatile uint32_t *)fb->address;
-    for (size_t i = 0; i < (fb->pitch / 4) * fb->height; i++) {
-        fb_ptr[i] = 0x000000;
-    }
-    cursor_x = 10;
-    cursor_y = 10;
+    vt_clear_active();
 }
 
 static void halt(void) {
@@ -581,9 +515,11 @@ void _start(void) {
     if (LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision) == false) halt();
     if (framebuffer_request.response == NULL || framebuffer_request.response->framebuffer_count < 1) halt();
 
-    fb = framebuffer_request.response->framebuffers[0];
+    struct limine_framebuffer *framebuffer = framebuffer_request.response->framebuffers[0];
+    vt_init(framebuffer);
+    tty_init();
 
-    serial_write("BOOT: framebuffer OK\n");
+    serial_write("BOOT: framebuffer OK; virtual terminals initialized\n");
 
     kclear();
 
@@ -592,6 +528,8 @@ void _start(void) {
 
     serial_write("BOOT: initializing GDT and TSS\n");
     arch_cpu_init();
+    serial_write("BOOT: initializing time source\n");
+    time_init();
     serial_write("BOOT: initializing IDT\n");
     idt_init();
     serial_write("BOOT: initializing PMM\n");
@@ -652,10 +590,15 @@ void _start(void) {
         sata_fat32_verify();
     }
 
-    serial_write("BOOT: launching userspace /init\n");
+    serial_write("BOOT: launching userspace /init on tty2\n");
+    tty_switch(CLONK_VT_USER);
+    kprint("Userspace shell on tty2. F1/F2 switch virtual consoles.\n", 0x00FFFF);
     usermode_run_init();
 
+    serial_write("BOOT: userspace /init exited; returning to tty1\n");
+    tty_switch(CLONK_VT_KERNEL);
     serial_write("BOOT: ready for CLI\n");
+    kprint("Clonk kernel shell on tty1. F1/F2 switch virtual consoles.\n", 0x00FFFF);
     kprint("Clonk:> ", 0x00FFFF);
 
     serial_write("BOOT: entering halt loop\n");

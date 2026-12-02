@@ -68,15 +68,21 @@ def make(out=OUT, nsectors=NSECTORS, ahci_test=False, executables=None):
     if executables:
         files.extend(executables.items())
 
-    fat_entries = {0: 0x0FFFFFF8, 1: 0x0FFFFFFF,
-                   ROOT_CL: 0x0FFFFFFF}
+    cluster_bytes = SPC * SECTOR
+    root_clusters = max(
+        1, ((len(files) + 2) * 32 + cluster_bytes - 1) // cluster_bytes)
+    root_chain = list(range(ROOT_CL, ROOT_CL + root_clusters))
+    fat_entries = {0: 0x0FFFFFF8, 1: 0x0FFFFFFF}
+    for index, cluster in enumerate(root_chain):
+        fat_entries[cluster] = (root_chain[index + 1]
+                                if index + 1 < len(root_chain)
+                                else 0x0FFFFFFF)
     root_entries = [
         dir_entry(".", "", 0x10, 0, ROOT_CL),
         dir_entry("..", "", 0x10, 0, ROOT_CL),
     ]
-    next_cluster = ROOT_CL + 1
+    next_cluster = ROOT_CL + root_clusters
     allocated_names = set()
-    cluster_bytes = SPC * SECTOR
     cluster_limit = 2 + clusters - int(ahci_test)
     for filename, content in files:
         name8, ext3 = short_name(filename)
@@ -105,10 +111,13 @@ def make(out=OUT, nsectors=NSECTORS, ahci_test=False, executables=None):
         root_entries.append(dir_entry(name8, ext3, 0x20, len(content),
                                       first_cluster))
 
-    if len(root_entries) * 32 > cluster_bytes:
-        raise ValueError("root directory exceeds its allocated cluster")
-    root_offset = cluster_sector(ROOT_CL) * SECTOR
-    image[root_offset:root_offset + len(root_entries) * 32] = b"".join(root_entries)
+    root_bytes = b"".join(root_entries)
+    if len(root_bytes) > root_clusters * cluster_bytes:
+        raise ValueError("root directory exceeds its allocated clusters")
+    for index, cluster in enumerate(root_chain):
+        chunk = root_bytes[index * cluster_bytes:(index + 1) * cluster_bytes]
+        offset = cluster_sector(cluster) * SECTOR
+        image[offset:offset + len(chunk)] = chunk
 
     fat = bytearray(fat_sectors * SECTOR)
     for cluster, value in fat_entries.items():
@@ -174,6 +183,9 @@ if __name__ == "__main__":
     parser.add_argument("--sched-b-elf")
     parser.add_argument("--fault-elf")
     parser.add_argument("--input-test-elf")
+    parser.add_argument("--cwd-elf")
+    parser.add_argument("--argv-elf")
+    parser.add_argument("--idle-elf")
     parser.add_argument("--bad-elf")
     options = parser.parse_args()
     executables = {}
@@ -184,6 +196,9 @@ if __name__ == "__main__":
             (options.sched_b_elf, "SCHED-B.ELF"),
             (options.fault_elf, "FAULT.ELF"),
             (options.input_test_elf, "INPUT.ELF"),
+            (options.cwd_elf, "CWDTEST.ELF"),
+            (options.argv_elf, "ARGVTEST.ELF"),
+            (options.idle_elf, "IDLE.ELF"),
             (options.bad_elf, "BAD.ELF")):
         if option:
             with open(option, "rb") as program:

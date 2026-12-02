@@ -26,6 +26,7 @@ extern void kclear(void);
 #define SHELL_COL_ERR    0xFF0000
 
 static char shell_tokens[SHELL_MAX_TOKENS][SHELL_TOK_LEN];
+static char shell_cwd[VFS_MAX_PATH] = "/";
 
 static void shell_serial_putc(char c) { outb(0x3F8, (uint8_t)c); }
 static void shell_serial_write(const char *s) { while (*s) shell_serial_putc(*s++); }
@@ -118,6 +119,8 @@ static void cmd_help(void) {
         "  pfault   - Trigger a deliberate page fault",
         "  badalloc - Trigger out-of-memory (heap exhaustion)",
         "  blkinfo  - List block devices",
+        "  pwd      - Print current directory",
+        "  cd       - Change directory (cd or cd /dir)",
         "  ls       - List directory (ls or ls /dir)",
         "  cat      - Print a file (cat /file.txt)",
         "  touch    - Create an empty file",
@@ -125,6 +128,8 @@ static void cmd_help(void) {
         "  rm       - Delete a file",
         "  mkdir    - Create a directory",
         "  rmdir    - Remove an empty directory",
+        "F1/F4    - Switch virtual consoles (tty1..tty4)",
+        "Paths may be relative to the current directory.",
         NULL
     };
     kprint("Available commands:\n", SHELL_COL_HEAD);
@@ -252,11 +257,25 @@ static void cmd_blkinfo(void) {
     }
 }
 
+static bool shell_resolve_path(const char *input, char *output, size_t capacity) {
+    if (vfs_resolve_path(input, shell_cwd, output, capacity) != 0) {
+        kprint("invalid path: ", SHELL_COL_ERR);
+        kprint(input == NULL ? "" : input, SHELL_COL_ERR);
+        kprint("\n", SHELL_COL_ERR);
+        return false;
+    }
+    return true;
+}
+
 static void cmd_ls(const char *path) {
+    char resolved[VFS_MAX_PATH];
     char name[VFS_NAME_MAX];
     uint32_t type;
     uint64_t size;
     int idx = 0;
+
+    if (!shell_resolve_path(path, resolved, sizeof(resolved))) return;
+    path = resolved;
 
     if (vfs_stat(path, &size, &type) != 0 || type != VFS_TYPE_DIR) {
         kprint("ls: cannot read directory: ", SHELL_COL_ERR);
@@ -281,7 +300,11 @@ static void cmd_ls(const char *path) {
 }
 
 static void cmd_cat(const char *path) {
+    char resolved[VFS_MAX_PATH];
     vfs_file f;
+    if (!shell_resolve_path(path, resolved, sizeof(resolved))) return;
+    path = resolved;
+
     if (vfs_open(path, &f) != 0) {
         kprint("cat: no such file: ", SHELL_COL_ERR);
         kprint(path, SHELL_COL_ERR);
@@ -318,6 +341,10 @@ static void cmd_cat(const char *path) {
 }
 
 static void cmd_touch(const char *path) {
+    char resolved[VFS_MAX_PATH];
+    if (!shell_resolve_path(path, resolved, sizeof(resolved))) return;
+    path = resolved;
+
     if (vfs_create(path) != 0) {
         kprint("touch: cannot create: ", SHELL_COL_ERR);
         kprint(path, SHELL_COL_ERR);
@@ -330,7 +357,11 @@ static void cmd_touch(const char *path) {
 }
 
 static void cmd_write(const char *path, const char *text) {
+    char resolved[VFS_MAX_PATH];
     vfs_file f;
+    if (!shell_resolve_path(path, resolved, sizeof(resolved))) return;
+    path = resolved;
+
     if (vfs_open(path, &f) != 0) {
 
         if (vfs_create(path) != 0 || vfs_open(path, &f) != 0) {
@@ -367,6 +398,10 @@ static void cmd_write(const char *path, const char *text) {
 }
 
 static void cmd_rm(const char *path) {
+    char resolved[VFS_MAX_PATH];
+    if (!shell_resolve_path(path, resolved, sizeof(resolved))) return;
+    path = resolved;
+
     if (vfs_unlink(path) != 0) {
         kprint("rm: cannot remove: ", SHELL_COL_ERR);
         kprint(path, SHELL_COL_ERR);
@@ -379,6 +414,10 @@ static void cmd_rm(const char *path) {
 }
 
 static void cmd_mkdir(const char *path) {
+    char resolved[VFS_MAX_PATH];
+    if (!shell_resolve_path(path, resolved, sizeof(resolved))) return;
+    path = resolved;
+
     if (vfs_mkdir(path) != 0) {
         kprint("mkdir: cannot create: ", SHELL_COL_ERR);
         kprint(path, SHELL_COL_ERR);
@@ -391,6 +430,10 @@ static void cmd_mkdir(const char *path) {
 }
 
 static void cmd_rmdir(const char *path) {
+    char resolved[VFS_MAX_PATH];
+    if (!shell_resolve_path(path, resolved, sizeof(resolved))) return;
+    path = resolved;
+
     if (vfs_rmdir(path) != 0) {
         kprint("rmdir: cannot remove: ", SHELL_COL_ERR);
         kprint(path, SHELL_COL_ERR);
@@ -400,6 +443,29 @@ static void cmd_rmdir(const char *path) {
     kprint("removed directory ", SHELL_COL_OK);
     kprint(path, SHELL_TOK_WHITE);
     kprint("\n", SHELL_TOK_WHITE);
+}
+
+static void cmd_pwd(void) {
+    kprint(shell_cwd, SHELL_TOK_WHITE);
+    kprint("\n", SHELL_TOK_WHITE);
+}
+
+static void cmd_cd(const char *path) {
+    if (path == NULL) {
+        path = "/";
+    }
+    int rc = vfs_chdir(path, shell_cwd, shell_cwd, sizeof(shell_cwd));
+    if (rc == VFS_ERR_NOT_DIRECTORY) {
+        kprint("cd: not a directory: ", SHELL_COL_ERR);
+        kprint(path, SHELL_COL_ERR);
+        kprint("\n", SHELL_COL_ERR);
+        return;
+    }
+    if (rc != 0) {
+        kprint("cd: cannot change directory: ", SHELL_COL_ERR);
+        kprint(path, SHELL_COL_ERR);
+        kprint("\n", SHELL_COL_ERR);
+    }
 }
 
 void shell_handle_command(const char *cmdline) {
@@ -440,8 +506,12 @@ void shell_handle_command(const char *cmdline) {
         cmd_badalloc();
     } else if (strcmp(cmd, "blkinfo") == 0) {
         cmd_blkinfo();
+    } else if (strcmp(cmd, "pwd") == 0) {
+        cmd_pwd();
+    } else if (strcmp(cmd, "cd") == 0) {
+        cmd_cd(n >= 2 ? tok(1) : "/");
     } else if (strcmp(cmd, "ls") == 0) {
-        cmd_ls(n >= 2 ? tok(1) : "/");
+        cmd_ls(n >= 2 ? tok(1) : shell_cwd);
     } else if (strcmp(cmd, "cat") == 0) {
         if (n >= 2) cmd_cat(tok(1));
         else kprint("Usage: cat <path>\n", SHELL_COL_ERR);

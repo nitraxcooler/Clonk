@@ -15,6 +15,8 @@
 #include "kernel/panic.h"
 #include "kernel/process.h"
 #include "kernel/usercopy.h"
+#include "kernel/vt.h"
+#include "kernel/time.h"
 #include "kernel/userfs.h"
 #include "kernel/vmm.h"
 #include "lib/mem.h"
@@ -25,10 +27,6 @@
 extern volatile struct limine_module_request limine_module_request;
 volatile uint64_t arch_saved_kernel_rsp;
 volatile uint64_t arch_saved_kernel_rflags;
-extern void kputc(char character, uint32_t color);
-extern void kbackspace(void);
-extern void kclear(void);
-
 void arch_enter_user(uint64_t entry_point, uint64_t stack_pointer);
 void arch_return_to_kernel(void) __attribute__((noreturn));
 
@@ -321,13 +319,14 @@ int64_t syscall_dispatch(const uint64_t *saved_registers) {
         if (!user_copy_from(address_space, text, arg1, (size_t)arg2)) {
             return -1;
         }
+        uint32_t tty = process_current_tty();
         for (uint64_t i = 0; i < arg2; ++i) {
             if (text[i] == '\b') {
                 outb(0x3F8, '\b');
-                kbackspace();
+                vt_backspace(tty);
             } else {
                 outb(0x3F8, (uint8_t)text[i]);
-                kputc(text[i], USER_OUTPUT_COLOR);
+                vt_putc(tty, text[i], USER_OUTPUT_COLOR);
             }
         }
         return 0;
@@ -340,6 +339,11 @@ int64_t syscall_dispatch(const uint64_t *saved_registers) {
             (flags & VMM_PAGE_USER) == 0U) {
             return -1;
         }
+        char character;
+        if (keyboard_try_read_char(process_current_tty(), &character)) {
+            if (!user_copy_to(address_space, arg1, &character, 1U)) return -1;
+            return 1;
+        }
         uint64_t *saved_regs = saved_registers;
         if (!process_block_current_on_keyboard_wait(arg1, saved_regs)) {
             return -1;
@@ -348,7 +352,7 @@ int64_t syscall_dispatch(const uint64_t *saved_registers) {
     }
     if (number == CLONK_SYS_CLEAR) {
         if (arg1 != 0U || arg2 != 0U) return -1;
-        kclear();
+        vt_clear(process_current_tty());
         return 0;
     }
     if (number == CLONK_SYS_EXIT) {
@@ -361,8 +365,12 @@ int64_t syscall_dispatch(const uint64_t *saved_registers) {
         return 0;
     }
     if (number == CLONK_SYS_SPAWN) {
-        if (arg2 != 0U || arg3 != 0U) return -1;
-        return spawn_vfs_file(address_space, arg1, 0U, 0U);
+        if (arg3 > CLONK_SPAWN_MAX_ARGC) return CLONK_PROCESS_ERR_PATH;
+        if (arg3 == 0U) {
+            if (arg2 != 0U) return CLONK_PROCESS_ERR_PATH;
+            return spawn_vfs_file(address_space, arg1, 0U, 0U);
+        }
+        return spawn_vfs_file(address_space, arg1, arg2, arg3);
     }
     if (number == CLONK_SYS_WAIT) {
         if (arg3 != 0U) return -1;
@@ -376,6 +384,76 @@ int64_t syscall_dispatch(const uint64_t *saved_registers) {
     if (number == CLONK_SYS_GETPID) {
         if (arg1 != 0U || arg2 != 0U || arg3 != 0U) return -1;
         return (int64_t)process_current_pid();
+    }
+    if (number == CLONK_SYS_GETCWD) {
+        if (arg2 == 0U || arg2 > CLONK_FS_MAX_PATH ||
+            !vm_user_range_valid(address_space, arg1, arg2) ||
+            !vm_user_range_writable(address_space, arg1, arg2)) {
+            return CLONK_FS_ERR_INVALID;
+        }
+        char *cwd = process_current_cwd();
+        if (cwd == NULL) return CLONK_FS_ERR_INVALID;
+        size_t length = 0;
+        while (cwd[length] != '\0') ++length;
+        if (length + 1U > arg2) return CLONK_FS_ERR_LIMIT;
+        if (!user_copy_to(address_space, arg1, cwd, length + 1U)) {
+            return CLONK_FS_ERR_INVALID;
+        }
+        return 0;
+    }
+    if (number == CLONK_SYS_CHDIR) {
+        if (arg2 != 0U || arg3 != 0U) return -1;
+        char path[CLONK_FS_MAX_PATH];
+        const uint64_t user_limit = 0x0000800000000000ULL;
+        if (arg1 >= user_limit) return CLONK_FS_ERR_PATH;
+        for (size_t i = 0; i < CLONK_FS_MAX_PATH; ++i) {
+            if ((uint64_t)i > user_limit - arg1 ||
+                !user_copy_from(address_space, &path[i], arg1 + (uint64_t)i, 1U)) {
+                return CLONK_FS_ERR_PATH;
+            }
+            if (path[i] == '\0') break;
+            if (i + 1U == CLONK_FS_MAX_PATH) return CLONK_FS_ERR_PATH;
+        }
+        char *cwd = process_current_cwd();
+        if (cwd == NULL) return CLONK_FS_ERR_INVALID;
+        return userfs_map_vfs_error(
+            vfs_chdir(path, cwd, cwd, CLONK_FS_MAX_PATH));
+    }
+    if (number == CLONK_SYS_GETPROCS) {
+        if (arg3 != 0U || arg2 > CLONK_PROCESS_INFO_LIMIT) {
+            return CLONK_FS_ERR_INVALID;
+        }
+        size_t capacity = (size_t)arg2;
+        size_t bytes = capacity * sizeof(clonk_process_info);
+        if (bytes != 0U &&
+            !vm_user_range_writable(address_space, arg1, (uint64_t)bytes)) {
+            return CLONK_FS_ERR_INVALID;
+        }
+        clonk_process_info entries[CLONK_PROCESS_INFO_LIMIT];
+        memset(entries, 0, sizeof(entries));
+        size_t count = process_snapshot(entries, capacity);
+        if (bytes != 0U &&
+            !user_copy_to(address_space, arg1, entries, bytes)) {
+            return CLONK_FS_ERR_INVALID;
+        }
+        return (int64_t)count;
+    }
+    if (number == CLONK_SYS_KILL) {
+        if (arg3 != 0U) return CLONK_PROCESS_ERR_INVALID;
+        return process_kill(arg1, arg2);
+    }
+    if (number == CLONK_SYS_GETTIME) {
+        if (arg2 != 0U || arg3 != 0U ||
+            !vm_user_range_writable(address_space, arg1,
+                                     sizeof(clonk_time_info))) {
+            return CLONK_FS_ERR_INVALID;
+        }
+        clonk_time_info info;
+        time_now(&info);
+        if (!user_copy_to(address_space, arg1, &info, sizeof(info))) {
+            return CLONK_FS_ERR_INVALID;
+        }
+        return 0;
     }
     int64_t filesystem_result;
     if (userfs_handle_syscall(process_current_userfs(), number, arg1, arg2,

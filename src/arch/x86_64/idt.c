@@ -2,6 +2,7 @@
 #include "io.h"
 #include "kernel/panic.h"
 #include "kernel/process.h"
+#include "kernel/time.h"
 #include "kernel/usermode.h"
 
 static struct idt_entry idt[256];
@@ -100,6 +101,7 @@ static void pic_remap(void) {
 
 uint64_t *timer_interrupt_handler(uint64_t *stack) {
     outb(0x20, 0x20);
+    time_tick();
     return process_timer_interrupt(stack);
 }
 

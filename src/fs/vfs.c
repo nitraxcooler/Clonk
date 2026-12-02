@@ -219,3 +219,137 @@ int vfs_rmdir(const char *path) {
     }
     return m->ops.rmdir(m, vfs_relative_path(m, path));
 }
+
+/*
+ * Turn an absolute path into a canonical one: collapse repeated slashes and
+ * "." / ".." components without ever going above "/".  `out` is written as
+ * an absolute path starting with '/'.
+ */
+static int vfs_normalize_absolute(const char *path, char *out, size_t cap) {
+    if (path == NULL || out == NULL || cap < 2U || path[0] != '/') {
+        return VFS_ERR_INVALID;
+    }
+
+    /* Component start offsets within `out`; stack depth is bounded by cap. */
+    size_t starts[VFS_MAX_PATH / 2U];
+    size_t depth = 0;
+    size_t pos = 1;
+    out[0] = '/';
+
+    size_t i = 0;
+    while (path[i] != '\0') {
+        while (path[i] == '/') {
+            ++i;
+        }
+        if (path[i] == '\0') {
+            break;
+        }
+
+        size_t start = i;
+        while (path[i] != '\0' && path[i] != '/') {
+            ++i;
+        }
+        size_t len = i - start;
+
+        if (len == 1U && path[start] == '.') {
+            continue;
+        }
+        if (len == 2U && path[start] == '.' && path[start + 1] == '.') {
+            if (depth > 0) {
+                pos = starts[depth - 1];
+                --depth;
+                while (pos > 1 && out[pos - 1] == '/') {
+                    --pos;
+                }
+            }
+            continue;
+        }
+
+        if (len > VFS_NAME_MAX || depth >= VFS_MAX_PATH / 2U) {
+            return VFS_ERR_LIMIT;
+        }
+        /* Need room for a separating slash (unless root) and NUL. */
+        if (pos + (pos > 1 ? 1U : 0U) + len + 1U > cap) {
+            return VFS_ERR_LIMIT;
+        }
+        if (pos > 1) {
+            out[pos++] = '/';
+        }
+        starts[depth++] = pos;
+        for (size_t j = 0; j < len; ++j) {
+            out[pos++] = path[start + j];
+        }
+    }
+
+    out[pos] = '\0';
+    return 0;
+}
+
+int vfs_resolve_path(const char *path, const char *cwd,
+                    char *out, size_t cap) {
+    if (path == NULL || cwd == NULL || out == NULL || cap == 0U ||
+        cwd[0] != '/') {
+        return VFS_ERR_INVALID;
+    }
+
+    char absolute[VFS_MAX_PATH];
+
+    if (path[0] == '/') {
+        size_t len = strlen(path);
+        if (len + 1U > sizeof(absolute)) {
+            return VFS_ERR_LIMIT;
+        }
+        for (size_t i = 0; i <= len; ++i) {
+            absolute[i] = path[i];
+        }
+    } else {
+        size_t cwd_len = strlen(cwd);
+        size_t path_len = strlen(path);
+        if (path_len == 0U ||
+            cwd_len + 1U + path_len + 1U > sizeof(absolute)) {
+            return VFS_ERR_LIMIT;
+        }
+        size_t i = 0;
+        for (; i < cwd_len; ++i) {
+            absolute[i] = cwd[i];
+        }
+        absolute[i++] = '/';
+        for (size_t j = 0; j <= path_len; ++j) {
+            absolute[i++] = path[j];
+        }
+    }
+
+    return vfs_normalize_absolute(absolute, out, cap);
+}
+
+int vfs_chdir(const char *path, const char *cwd,
+              char *new_cwd, size_t cap) {
+    if (new_cwd == NULL || cap == 0U) {
+        return VFS_ERR_INVALID;
+    }
+
+    char resolved[VFS_MAX_PATH];
+    int rc = vfs_resolve_path(path, cwd, resolved, sizeof(resolved));
+    if (rc != 0) {
+        return rc;
+    }
+
+    uint64_t size = 0;
+    uint32_t type = 0;
+    rc = vfs_stat(resolved, &size, &type);
+    if (rc != 0) {
+        return rc;
+    }
+    if (type != VFS_TYPE_DIR) {
+        return VFS_ERR_NOT_DIRECTORY;
+    }
+
+    size_t len = strlen(resolved);
+    if (len + 1U > cap) {
+        return VFS_ERR_LIMIT;
+    }
+    for (size_t i = 0; i <= len; ++i) {
+        new_cwd[i] = resolved[i];
+    }
+    return 0;
+}

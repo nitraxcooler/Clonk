@@ -76,18 +76,24 @@ static bool add_overflow(uint64_t a, uint64_t b, uint64_t *sum) {
 static bool validate_segment(const struct elf64_program_header *segment, size_t image_size,
                              struct elf_segment_layout *layout) {
     uint64_t segment_end;
+    bool loadable = segment->memory_size != 0U;
     if (segment->file_size > segment->memory_size ||
         !range_inside(segment->offset, segment->file_size, image_size) ||
         (segment->flags & ~7U) != 0U ||
         ((segment->flags & (ELF_PF_W | ELF_PF_X)) == (ELF_PF_W | ELF_PF_X)) ||
-        (segment->alignment > 1U &&
+        /*
+         * GNU ld can emit an empty PT_LOAD whose offset is not congruent
+         * with its vaddr.  There are no bytes to map, so the alignment
+         * requirement has no effect for that segment.
+         */
+        (loadable && segment->alignment > 1U &&
          ((segment->alignment & (segment->alignment - 1U)) != 0U ||
           (segment->virtual_address & (segment->alignment - 1U)) !=
           (segment->offset & (segment->alignment - 1U)))) ||
         add_overflow(segment->virtual_address, segment->memory_size, &segment_end)) return false;
 
     layout->end = segment_end;
-    layout->load = segment->memory_size != 0U;
+    layout->load = loadable;
     if (!layout->load) return true;
     if (segment->virtual_address < USER_MIN_ADDRESS ||
         segment_end > USER_MAX_ADDRESS || segment_end > USER_STACK_GUARD_BOTTOM) return false;
