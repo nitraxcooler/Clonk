@@ -15,6 +15,14 @@
 #define MAX_CUT_FIELDS 256U
 #define CONTROL_BUFFER_SIZE 2048U
 #define MAX_CONTROL_STATEMENTS 64U
+#define MAX_SHELL_VARS 32U
+#define MAX_VAR_NAME 64U
+#define MAX_VAR_VALUE CLONK_FS_MAX_PATH
+
+/* Shell variable table. */
+static char shell_var_names[MAX_SHELL_VARS][MAX_VAR_NAME];
+static char shell_var_values[MAX_SHELL_VARS][MAX_VAR_VALUE];
+static uint8_t shell_var_count = 0;
 
 static char input_buffer[INPUT_BUFFER_SIZE];
 static char *command_tokens[MAX_COMMAND_TOKENS];
@@ -96,6 +104,63 @@ static bool strings_equal(const char *left, size_t left_length, const char *righ
         ++i;
     }
     return i == left_length && right[i] == '\0';
+}
+
+/*
+ * Shell variable variable substitution: replace $NAME in text with the
+ * variable value, writing at most capacity-1 chars into output (plus null).
+ * Returns the number of bytes written (excluding null terminator).
+ */
+static size_t shvar_substitute(const char *text, char *output, size_t capacity) {
+    size_t i, j, name_len;
+    char var_name[MAX_VAR_NAME];
+
+    for (i = j = 0; text[i] != '\0' && j + 1 < capacity; ++i, ++j) {
+        if (text[i] != '$') {
+            output[j] = text[i];
+            continue;
+        }
+        /* Read variable name: [a-zA-Z_][a-zA-Z0-9_]* */
+        if (text[i + 1] == '\0') {
+            output[j++] = '$';
+            continue;
+        }
+        name_len = 0;
+        for (name_len = 1; text[i + name_len] != '\0' &&
+               ((text[i + name_len] >= 'a' && text[i + name_len] <= 'z') ||
+                (text[i + name_len] >= 'A' && text[i + name_len] <= 'Z') ||
+                text[i + name_len] == '_' ||
+                (text[i + name_len] >= '0' && text[i + name_len] <= '9'));
+            ++name_len) {
+            if (name_len >= MAX_VAR_NAME) break;
+        }
+        for (size_t m = 0; m < name_len; ++m)
+            var_name[m] = text[i + m];
+        var_name[name_len] = '\0';
+
+        /* Look up the variable (linear search). */
+        for (size_t k = 0; k < shell_var_count; ++k) {
+            if (strings_equal(shell_var_names[k], MAX_VAR_NAME, var_name)) {
+                size_t vlen = text_length(shell_var_values[k]);
+                if (j + vlen < capacity) {
+                    for (size_t m = 0; m < vlen; ++m, ++j)
+                        output[j] = shell_var_values[k][m];
+                }
+                i += name_len; /* skip past the name in text */
+                goto matched;
+            }
+        }
+        /* Variable not found: keep $ as-is */
+        output[j++] = '$';
+        continue;
+
+matched:
+        ;
+    }
+    for (; text[i] != '\0' && j + 1 < capacity; ++i, ++j)
+        output[j] = text[i];
+    output[j] = '\0';
+    return j;
 }
 
 /*
@@ -3413,7 +3478,10 @@ static void run_stage(char *line) {
             arguments += 2U;
             while (*arguments == ' ' || *arguments == '\t') ++arguments;
         }
-        (void)write_text(arguments);
+        /* Variable substitution: replace $NAME with the variable value. */
+        char substituted[CLONK_FS_MAX_PATH];
+        size_t sub_len = shvar_substitute(arguments, substituted, sizeof(substituted));
+        (void)write_text(substituted);
         if (!no_newline) (void)write_text("\n");
     } else if (strings_equal(command, command_length, "ls")) {
         char *cursor = arguments;
