@@ -327,6 +327,23 @@ static int64_t sys_gettime(clonk_time_info *info) {
     return syscall2(CLONK_SYS_GETTIME, (uint64_t)(uintptr_t)info, 0U);
 }
 
+static int64_t sys_spawn(const char *path, const char *const argv[], size_t argc) {
+    return syscall3(CLONK_SYS_SPAWN, (uint64_t)(uintptr_t)path,
+                    (uint64_t)(uintptr_t)argv, argc);
+}
+
+static int64_t sys_wait(uint64_t pid, uint64_t status_address) {
+    return syscall2(CLONK_SYS_WAIT, pid, status_address);
+}
+
+static int64_t sys_yield(void) {
+    return syscall2(CLONK_SYS_YIELD, 0, 0);
+}
+
+static int64_t sys_getpid(void) {
+    return syscall2(CLONK_SYS_GETPID, 0, 0);
+}
+
 /*
  * The filesystem syscall parser deliberately rejects "." / ".." components
  * and treats bare names as root-relative.  Resolve shell paths against the
