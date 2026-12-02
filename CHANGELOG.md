@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Nested conditionals and elif (2026-12-02)
+
+- `if` blocks now accept `elif COND; then ...` chains, with the first true
+  clause running and a final `else` acting as the fallback
+- `if` constructs can now be nested, including inside other branches and in
+  both single-line and multi-line forms
+- Control keywords are normalized into standalone statements before parsing,
+  so inline commands after `then`/`else`/`fi` behave like commands on their
+  own lines
+- `fi` followed directly by a control operator is still not parsed as a
+  compound command; separate trailing commands with `;`
+- QEMU verified the expanded `test_if.py` regression, covering elif chains,
+  inline and multi-line nesting, and the existing pipeline/redirection cases
+
 ### Conditional blocks in the shell (2026-12-02)
 
 - Added `if COND; then CMD...; else CMD...; fi` in both single-line and

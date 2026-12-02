@@ -917,14 +917,17 @@ QEMU verification (2026-12-02):
 
 ## Conditional blocks in the shell (2026-12-02)
 
-`if` supports a flat, single-level conditional block in both forms:
+`if` supports `elif` chains, an optional `else`, and nesting, in both forms:
 
 ```text
-if COND; then CMD...; else CMD...; fi
+if COND; then CMD...; elif COND; then CMD...; else CMD...; fi
 ```
 
 ```text
 if COND
+then
+    CMD...
+elif COND
 then
     CMD...
 else
@@ -932,11 +935,21 @@ else
 fi
 ```
 
-The multi-line form is driven by `control_block_complete`, which counts `if`
-and `fi` statements; until the count balances, the shell prompts with `> ` and
-appends each line to a 2 KiB `control_buffer`. Single-line and multi-line input
-converge on `execute_control_block`, which splits the block into `;`/newline
-separated statements with `split_control_statements`.
+The multi-line form is driven by `control_block_complete`, which normalizes
+the input and counts `if` versus `fi` tokens; until the count balances, the
+shell prompts with `> ` and appends each line to a 2 KiB `control_buffer`.
+Single-line and multi-line input converge on `execute_control_block`, which
+splits the block into `;`/newline separated statements with
+`split_control_statements`.
+
+A normalization pass (`normalize_control_statements`) then splits control
+keywords away from any inline remainder, so `then echo hi` becomes the two
+tokens `then` and `echo hi`. The normalized token list is parsed recursively:
+`execute_if_construct` evaluates `if`/`elif` clauses in order, while
+`execute_statement_list` walks a branch body, recursively consumes nested
+`if` constructs, and stops at `else`/`elif`/`fi`. When a branch is skipped,
+the recursive walk still parses nested constructs so their `fi` tokens are
+consumed rather than mistaken for the outer terminator.
 
 Conditions and branch bodies are passed back through `execute_line`, so they
 inherit pipelines, `<`/`>`/`>>` redirection, `test`/`[`, and `&&`/`||`
@@ -946,17 +959,18 @@ Statements after `fi` on the same line are executed in order.
 
 Limitations are explicit rather than silent:
 
-- Nested `if` reports `if: nested if is not supported`.
-- `elif` reports `if: elif is not supported`.
-- A `fi` followed by control operators is not parsed as a compound command; use
-  a `;` before any trailing command, which the statement splitter handles.
+- `elif` requires a condition and a `then`.
+- A `fi` followed directly by a control operator is not parsed as a compound
+  command; use a `;` before any trailing command, which the statement splitter
+  already handles.
 
 QEMU verification (2026-12-02):
 
-- New `test_if.py` checked single-line true/false branches, `else`, multiple
+- `test_if.py` checks single-line true/false branches, `else`, multiple
   commands in a branch, `[` conditions, `&&` inside conditions and bodies,
-  pipelines inside branches, the split multi-line form, file-existence
-  conditions, nested-if rejection, and trailing commands after `fi`.
+  pipelines inside branches, elif chains (including a middle clause that
+  matches), inline and multi-line nesting, split multi-line input,
+  file-existence conditions, and trailing commands after `fi`.
 - All 19 QEMU regression scripts pass; both boot-time self-tests still pass on
   ClonkFS and FAT32/AHCI.
 
@@ -974,11 +988,11 @@ QEMU verification (2026-12-02):
   16 KiB, matching the other text filters. Console stdin has no EOF signal,
   so running `tee FILE` interactively without a pipe or `<` redirection
   returns immediately instead of waiting for input.
-- `true` and `false` set exit status 0 and 1 respectively. `if`/`then`/`else`/
-  `fi` now exists, but `while`, `for`, `case`, `$?`, `{ ... }` grouping, and
-  subshell syntax remain unimplemented. Nested `if` and `elif` are rejected.
-  Quoting is not implemented, so an argument cannot contain spaces and
-  operators are always interpreted as shell syntax.
+- `true` and `false` set exit status 0 and 1 respectively. `if`/`then`/`elif`/
+  `else`/`fi` (including nesting) now exists, but `while`, `for`, `case`, `$?`,
+  `{ ... }` grouping, and subshell syntax remain unimplemented. Quoting is not
+  implemented, so an argument cannot contain spaces and operators are always
+  interpreted as shell syntax.
 - `sort` is an insertion sort over at most 1024 lines from a 16 KiB buffer.
   It is intended for small shell pipelines, not large datasets.
 - `cut` selects at most 256 fields; higher field numbers in a list are ignored.

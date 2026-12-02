@@ -33,6 +33,7 @@ static char filesystem_validation_buffer[CLONK_FS_MAX_PATH + 1U];
 static uint8_t filesystem_boundary_buffer[2U * 4096U] __attribute__((aligned(4096)));
 static char control_buffer[CONTROL_BUFFER_SIZE];
 static char control_scratch[CONTROL_BUFFER_SIZE];
+static char *control_statements[2U * MAX_CONTROL_STATEMENTS];
 /* Exit status of the most recently executed shell command (0 = success). */
 static int command_status;
 
@@ -497,7 +498,8 @@ static void print_help(void) {
         "  tac [FILE] / paste FILE1 FILE2 / unexpand [-t TABSTOP] [FILE]\n"
         "  true / false     Return success or failure status\n"
         "  test EXPR / [ EXPR ]  Evaluate a conditional expression\n"
-        "  if COND; then CMD; else CMD; fi  Conditional block\n"
+        "  if COND; then CMD; elif COND; then CMD; else CMD; fi\n"
+        "                   Conditional block; supports elif and nested if\n"
         "                   Multi-line form uses the > continuation prompt\n"
         "  exec PATH [ARG...]\n"
         "                   Load and run a filesystem ELF program\n"
@@ -3986,22 +3988,176 @@ static size_t split_control_statements(char *text, char **statements,
     return count;
 }
 
-/* Return true when every "if" statement in the block has a matching "fi". */
+/* Return the length of a control keyword at the start of text, or zero. */
+static size_t control_keyword_length(const char *text) {
+    static const char *const words[] = {"if", "then", "else", "elif", "fi"};
+    for (size_t i = 0U; i < sizeof(words) / sizeof(words[0]); ++i) {
+        size_t length = text_length(words[i]);
+        size_t j = 0U;
+        while (j < length && text[j] == words[i][j]) ++j;
+        if (j == length &&
+            (text[length] == '\0' || text[length] == ' ' ||
+             text[length] == '\t' || text[length] == ';' ||
+             text[length] == '\n')) {
+            return length;
+        }
+    }
+    return 0U;
+}
+
+static bool control_word_is(const char *text, const char *word) {
+    return word_at_start(text, word, NULL);
+}
+
+/*
+ * Split control keywords away from any inline remainder so that every
+ * statement array entry is either a bare keyword or a plain command. For
+ * example "then echo hi" becomes "then", "echo hi". Normalizing first keeps
+ * the recursive parser below simple and makes inline commands behave the same
+ * as commands on their own line.
+ */
+static size_t normalize_control_statements(char **input, size_t count,
+                                           char **output, size_t capacity) {
+    size_t out_count = 0U;
+    for (size_t i = 0U; i < count; ++i) {
+        char *statement = input[i];
+        for (;;) {
+            size_t keyword = control_keyword_length(statement);
+            if (keyword == 0U || statement[keyword] == '\0') {
+                if (out_count >= capacity) return capacity + 1U;
+                output[out_count++] = statement;
+                break;
+            }
+            statement[keyword] = '\0';
+            if (out_count >= capacity) return capacity + 1U;
+            output[out_count++] = statement;
+            statement += keyword + 1U;
+            while (*statement == ' ' || *statement == '\t') ++statement;
+            if (*statement == '\0') break;
+        }
+    }
+    return out_count;
+}
+
+static void if_error(const char *message) {
+    (void)write_text(message);
+    command_status = 1;
+}
+
+static size_t execute_if_construct(char **statements, size_t count,
+                                   size_t index, bool execute);
+
+/*
+ * Execute statements from index until one of the block terminators. The
+ * returned index points at the terminator and *stop is set to 1 (else),
+ * 2 (elif), 3 (fi), or 0 (end of input). When execute is false the commands
+ * are skipped, but nested if constructs are still parsed so their fi tokens
+ * are consumed correctly.
+ */
+static size_t execute_statement_list(char **statements, size_t count,
+                                     size_t index, bool execute, int *stop) {
+    while (index < count) {
+        if (control_word_is(statements[index], "fi")) {
+            *stop = 3;
+            return index;
+        }
+        if (control_word_is(statements[index], "else")) {
+            *stop = 1;
+            return index;
+        }
+        if (control_word_is(statements[index], "elif")) {
+            *stop = 2;
+            return index;
+        }
+        if (control_word_is(statements[index], "if")) {
+            index = execute_if_construct(statements, count, index, execute);
+            continue;
+        }
+        if (control_word_is(statements[index], "then")) {
+            if_error("if: unexpected then\n");
+            *stop = 0;
+            return count;
+        }
+        if (execute) execute_line(statements[index]);
+        ++index;
+    }
+    *stop = 0;
+    return count;
+}
+
+/*
+ * Execute an if/elif/else/fi construct. statements[index] is the opening
+ * "if" token. Clauses are evaluated in order; only the first true condition's
+ * body runs, and a final else runs when no condition matched. The condition
+ * and body commands use the normal command line path, so pipelines,
+ * redirection, test, and &&/|| all work inside them.
+ */
+static size_t execute_if_construct(char **statements, size_t count,
+                                   size_t index, bool execute) {
+    bool taken = false;
+    for (;;) {
+        ++index; /* move past "if" or "elif" */
+        if (index >= count) {
+            if_error("if: missing condition\n");
+            return count;
+        }
+        char *condition = statements[index++];
+        bool eligible = execute && !taken;
+        bool matched = false;
+        if (eligible) {
+            execute_line(condition);
+            matched = (command_status == 0);
+        }
+        if (matched) taken = true;
+
+        if (index >= count || !control_word_is(statements[index], "then")) {
+            if_error("if: expected then\n");
+            return count;
+        }
+        ++index;
+
+        int stop = 0;
+        index = execute_statement_list(statements, count, index,
+                                       execute && matched, &stop);
+        if (stop == 1) {
+            ++index; /* move past "else" */
+            index = execute_statement_list(statements, count, index,
+                                           execute && !taken, &stop);
+            if (stop != 3) {
+                if_error("if: missing fi\n");
+                return count;
+            }
+            return index + 1U;
+        }
+        if (stop == 2) continue; /* "elif": evaluate the next clause */
+        if (stop == 3) return index + 1U;
+        if_error("if: missing fi\n");
+        return count;
+    }
+}
+
+/* Return true when every "if" token in the block has a matching "fi". */
 static bool control_block_complete(const char *text) {
     size_t length = text_length(text);
     if (length >= sizeof(control_scratch)) return true;
     for (size_t i = 0U; i <= length; ++i) control_scratch[i] = text[i];
 
-    char *statements[MAX_CONTROL_STATEMENTS];
-    size_t count = split_control_statements(control_scratch, statements,
-                                            MAX_CONTROL_STATEMENTS);
-    if (count > MAX_CONTROL_STATEMENTS) return true;
+    char *raw[MAX_CONTROL_STATEMENTS];
+    size_t raw_count = split_control_statements(control_scratch, raw,
+                                                MAX_CONTROL_STATEMENTS);
+    if (raw_count > MAX_CONTROL_STATEMENTS) return true;
+    size_t count = normalize_control_statements(
+        raw, raw_count, control_statements,
+        sizeof(control_statements) / sizeof(control_statements[0]));
+    if (count > sizeof(control_statements) / sizeof(control_statements[0])) {
+        return true;
+    }
 
     int depth = 0;
     for (size_t i = 0U; i < count; ++i) {
-        if (word_at_start(statements[i], "if", NULL)) {
+        if (control_word_is(control_statements[i], "if")) {
             ++depth;
-        } else if (word_at_start(statements[i], "fi", NULL)) {
+        } else if (control_word_is(control_statements[i], "fi")) {
             if (depth > 0) --depth;
         }
     }
@@ -4009,126 +4165,46 @@ static bool control_block_complete(const char *text) {
 }
 
 /*
- * Execute a flat if/then/else/fi block. Statements are separated by ';' or
- * newlines. Conditions and branch bodies are ordinary command lines, so they
- * may use pipelines, redirection, and &&/||. Nested if statements and elif
- * are rejected for now because the flat parser cannot match their fi tokens
- * reliably.
+ * Execute an if/elif/else/fi block. Statements are split at ';' and newlines,
+ * normalized so keywords stand alone, then parsed recursively. This supports
+ * nested if constructs and elif chains while keeping the existing pipeline,
+ * redirection, and &&/|| behavior for each command.
  */
 static void execute_control_block(char *text) {
-    char *statements[MAX_CONTROL_STATEMENTS];
-    size_t count = split_control_statements(text, statements,
-                                            MAX_CONTROL_STATEMENTS);
-    if (count > MAX_CONTROL_STATEMENTS) {
-        (void)write_text("if: too many statements\n");
-        command_status = 1;
+    char *raw[MAX_CONTROL_STATEMENTS];
+    size_t raw_count = split_control_statements(text, raw,
+                                                MAX_CONTROL_STATEMENTS);
+    if (raw_count > MAX_CONTROL_STATEMENTS) {
+        if_error("if: too many statements\n");
         return;
     }
-    if (count == 0U) {
-        (void)write_text("if: missing condition and fi\n");
-        command_status = 1;
+    if (raw_count == 0U) {
+        if_error("if: missing condition and fi\n");
         return;
     }
 
-    size_t index = 0U;
-    const char *rest = NULL;
-    if (!word_at_start(statements[index], "if", &rest)) {
-        (void)write_text("if: expected if\n");
-        command_status = 1;
+    size_t capacity = sizeof(control_statements) / sizeof(control_statements[0]);
+    size_t count = normalize_control_statements(raw, raw_count,
+                                                control_statements, capacity);
+    if (count > capacity) {
+        if_error("if: too many statements\n");
         return;
     }
-    ++index;
-
-    char *condition = (char *)rest;
-    if (*condition == '\0') {
-        if (index >= count) {
-            (void)write_text("if: missing condition\n");
-            command_status = 1;
-            return;
-        }
-        condition = statements[index++];
-    }
-    execute_line(condition);
-
-    if (index >= count || !word_at_start(statements[index], "then", &rest)) {
-        (void)write_text("if: expected then\n");
-        command_status = 1;
+    if (!control_word_is(control_statements[0], "if")) {
+        if_error("if: expected if\n");
         return;
     }
-    ++index;
 
-    bool condition_true = (command_status == 0);
-    bool running = condition_true;
-    bool branch_ran = false;
-    bool seen_else = false;
-    bool closed = false;
-
-    if (*rest != '\0' && running) {
-        if (word_at_start(rest, "if", NULL)) {
-            (void)write_text("if: nested if is not supported\n");
-            command_status = 1;
-            return;
-        }
-        execute_line((char *)rest);
-        branch_ran = true;
-    }
-
+    size_t index = execute_if_construct(control_statements, count, 0U, true);
+    /* Run any commands that followed the closing fi. */
     while (index < count) {
-        if (word_at_start(statements[index], "fi", &rest)) {
-            closed = true;
+        if (control_word_is(control_statements[index], "if")) {
+            index = execute_if_construct(control_statements, count, index,
+                                         true);
+        } else {
+            execute_line(control_statements[index]);
             ++index;
-            break;
         }
-        if (word_at_start(statements[index], "else", &rest)) {
-            if (seen_else) {
-                (void)write_text("if: duplicate else\n");
-                command_status = 1;
-                return;
-            }
-            seen_else = true;
-            running = !condition_true;
-            if (*rest != '\0' && running) {
-                if (word_at_start(rest, "if", NULL)) {
-                    (void)write_text("if: nested if is not supported\n");
-                    command_status = 1;
-                    return;
-                }
-                execute_line((char *)rest);
-                branch_ran = true;
-            }
-            ++index;
-            continue;
-        }
-        if (word_at_start(statements[index], "then", NULL)) {
-            (void)write_text("if: unexpected then\n");
-            command_status = 1;
-            return;
-        }
-        if (word_at_start(statements[index], "if", NULL)) {
-            (void)write_text("if: nested if is not supported\n");
-            command_status = 1;
-            return;
-        }
-        if (word_at_start(statements[index], "elif", NULL)) {
-            (void)write_text("if: elif is not supported\n");
-            command_status = 1;
-            return;
-        }
-        if (running) {
-            execute_line(statements[index]);
-            branch_ran = true;
-        }
-        ++index;
-    }
-
-    if (!closed) {
-        (void)write_text("if: missing fi\n");
-        command_status = 1;
-        return;
-    }
-    if (!branch_ran) command_status = 0;
-    for (; index < count; ++index) {
-        execute_line(statements[index]);
     }
 }
 
