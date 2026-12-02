@@ -575,6 +575,7 @@ static void print_help(void) {
         "  wait PID         Wait for a process to exit\n"
         "  date             Print the current UTC time\n"
         "  uptime           Show time since boot\n"
+        "  pid              Show the current process ID\n"
         "  sleep SECONDS    Wait for SECONDS ticks-based seconds\n"
         "  tee [-a] FILE...  Write standard input to files and output\n"
         "  hexdump [FILE]   Show bytes and ASCII (reads stdin if no FILE)\n"
@@ -3072,6 +3073,12 @@ static void command_uptime(void) {
     write_zero_padded_number(minutes, 2U);
     (void)write_character(':');
     write_zero_padded_number(remaining, 2U);
+    (void)write_text("\n");
+}
+
+static void command_pid(void) {
+    (void)write_text("Current PID: ");
+    write_signed_number(sys_getpid());
     (void)write_text("\n");
 }
 
