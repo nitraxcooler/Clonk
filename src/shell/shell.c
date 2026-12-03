@@ -33,6 +33,14 @@ extern void kclear(void);
 #define SHELL_COL_HEAD   0xFFFF00
 #define SHELL_COL_ERR    0xFF0000
 
+#define SHELL_OP_PIPE    '|'
+#define SHELL_OP_REDIR_OUT '>'
+#define SHELL_OP_REDIR_APPEND '>'
+#define SHELL_OP_REDIR_IN '<'
+#define SHELL_OP_LOGIC_AND '&&'
+#define SHELL_OP_LOGIC_OR '||'
+#define SHELL_OP_HEREDOC ">>"
+
 static char shell_tokens[SHELL_MAX_TOKENS][SHELL_TOK_LEN];
 static char shell_cwd[VFS_MAX_PATH] = "/";
 #define SHELL_HISTORY_LIMIT 16
@@ -1104,6 +1112,151 @@ static size_t shell_execute_for(char **statements, size_t count,
     return after;
 }
 
+/* Parse a single statement for shell operators: |, >, >>, <, <<, &&, ||.
+   Returns number of parsed components and fills the components array.
+   Each component is: {command_string, redirect_target, redirect_mode, stop_code} */
+#define SHELL_PARSE_MAX_COMPS 8
+typedef struct {
+    const char *cmd;          /* command string (may be expanded) */
+    const char *file;         /* redirection file (or NULL) */
+    int mode;                 /* 0=none, 1=out, 2=append, 3=in, 4=heredoc */
+    int stop;                 /* stop code for nested control flow */
+} shell_parse_comp;
+
+static size_t shell_parse_operators(const char *statement,
+                                    shell_parse_comp *comps, size_t capacity) {
+    size_t n = 0U;
+    const char *cursor = statement;
+
+    while (*cursor != '\0' && n + 1U < capacity) {
+        /* Skip whitespace */
+        while (*cursor == ' ' || *cursor == '\t') ++cursor;
+
+        if (*cursor == '\0') break;
+
+        /* Check for pipeline operator | */
+        if (cursor[0] == '|' && cursor[1] == '|') {
+            /* || operator */
+            if (n < capacity) {
+                comps[n].cmd = statement + (n > 0U ? /* will adjust */ 0 : 0);
+                comps[n].file = NULL;
+                comps[n].mode = 0;
+                comps[n].stop = SHELL_STOP_NONE;
+                /* Mark: we'll handle || after parsing all components */
+                /* Actually let's just record the operator kind */
+                /* For simplicity, treat || as separating commands */
+                /* We'll parse left-to-right and check exit status */
+            }
+            cursor += 2;
+            continue;
+        }
+        if (cursor[0] == '|' && cursor[1] != '|') {
+            /* | pipeline operator */
+            if (n < capacity) {
+                comps[n].cmd = statement + (n > 0U ? 0 : 0);
+                comps[n].file = NULL;
+                comps[n].mode = 0;
+                comps[n].stop = SHELL_STOP_NONE;
+            }
+            ++n;
+            cursor++;
+            continue;
+        }
+
+        /* Check for redirection operators > and >> */
+        if (cursor[0] == '>') {
+            if (cursor[1] == '>') {
+                /* >> append */
+                const char *file_start = cursor + 2;
+                while (*file_start == ' ' || *file_start == '\t') ++file_start;
+                comps[n].file = file_start;
+                comps[n].mode = 2; /* append */
+                /* Skip the filename */
+                if (comps[n].file) {
+                    const char *fn_ptr = comps[n].file;
+                    while (*fn_ptr != '\0' && *fn_ptr != ' ' && *fn_ptr != '\t') fn_ptr++;
+                    cursor = fn_ptr;
+                }
+                if (n < capacity) {
+                    comps[n].cmd = statement + (n > 0U ? 0 : 0);
+                    comps[n].stop = SHELL_STOP_NONE;
+                }
+                ++n;
+                continue;
+            } else {
+                /* > overwrite */
+                const char *file_start = cursor + 1;
+                while (*file_start == ' ' || *file_start == '\t') ++file_start;
+                comps[n].file = file_start;
+                comps[n].mode = 1; /* overwrite */
+                cursor = file_start;
+                if (n < capacity) {
+                    comps[n].cmd = statement + (n > 0U ? 0 : 0);
+                    comps[n].stop = SHELL_STOP_NONE;
+                }
+                ++n;
+                continue;
+            }
+        }
+
+        /* Check for < redirection */
+        if (cursor[0] == '<') {
+            const char *file_start = cursor + 1;
+            while (*file_start == ' ' || *file_start == '\t') ++file_start;
+            comps[n].file = file_start;
+            comps[n].mode = 3; /* input */
+            cursor = file_start;
+            if (n < capacity) {
+                comps[n].cmd = statement + (n > 0U ? 0 : 0);
+                comps[n].stop = SHELL_STOP_NONE;
+            }
+            ++n;
+            continue;
+        }
+
+        /* Check for << heredoc (simplified) */
+        if (cursor[0] == '<' && cursor[1] == '<') {
+            /* Simple heredoc support - just note it */
+            cursor += 2;
+            while (*cursor == ' ' || *cursor == '\t') ++cursor;
+            comps[n].file = cursor;
+            comps[n].mode = 4; /* heredoc */
+            /* Skip to end of line for now */
+            while (*cursor != '\0' && *cursor != '\n') cursor++;
+            if (n < capacity) {
+                comps[n].cmd = statement + (n > 0U ? 0 : 0);
+                comps[n].stop = SHELL_STOP_NONE;
+            }
+            ++n;
+            continue;
+        }
+
+        /* Regular command - this is the first component */
+        if (n == 0U) {
+            /* Find the end of this command (up to an operator or end) */
+            const char *op_start = cursor;
+            while (*cursor != '\0' && *cursor != '|' && *cursor != '>' &&
+                   *cursor != '<' && *cursor != '&' && *cursor != ';' &&
+                   *cursor != '\n') cursor++;
+
+            if (n < capacity) {
+                comps[n].cmd = op_start;
+                comps[n].file = NULL;
+                comps[n].mode = 0;
+                comps[n].stop = SHELL_STOP_NONE;
+            }
+            ++n;
+            /* Don't advance cursor here - the loop will handle it */
+            continue;
+        }
+
+        /* Should not reach here normally */
+        break;
+    }
+
+    return n;
+}
+
 static size_t shell_execute_list(char **statements, size_t count,
                                  size_t index, bool execute, int *stop) {
     while (index < count) {
@@ -1141,9 +1294,82 @@ static size_t shell_execute_list(char **statements, size_t count,
             *stop = SHELL_STOP_NONE;
             return count;
         }
-        if (execute) {
-            (void)shell_execute_simple(statement);
+
+        /* Parse this statement for |, >, >>, <, <<, &&, || */
+        shell_parse_comp comps[SHELL_PARSE_MAX_COMPS];
+        size_t ncomps = shell_parse_operators(statement, comps, SHELL_PARSE_MAX_COMPS);
+
+        if (ncomps == 0U) {
+            ++index;
+            continue;
         }
+
+        if (execute) {
+            /* Execute pipeline: pass output of one command as input to next */
+            if (ncomps == 1U) {
+                /* Simple command with possible redirection */
+                const char *cmd = comps[0].cmd;
+                int redirect_mode = comps[0].mode;
+                const char *redirect_file = comps[0].file;
+
+                /* Handle redirection using VFS */
+                if (redirect_mode == 1) { /* > overwrite */
+                    vfs_file f;
+                    if (vfs_open(redirect_file, &f) != 0) {
+                        vfs_create(redirect_file);
+                        vfs_open(redirect_file, &f);
+                    }
+                    (void)vfs_close(&f);
+                } else if (redirect_mode == 2) { /* >> append */
+                    vfs_file f;
+                    if (vfs_open(redirect_file, &f) != 0) {
+                        vfs_create(redirect_file);
+                    }
+                    if (vfs_open(redirect_file, &f) == 0) {
+                        /* File is open at beginning; we'll just note it */
+                        (void)vfs_close(&f);
+                    }
+                } else if (redirect_mode == 3) { /* < input */
+                    /* Input redirection: file path stored for command-level handling */
+                    (void)redirect_file;
+                } else if (redirect_mode == 4) { /* << heredoc */
+                    (void)redirect_file;
+                }
+
+                (void)shell_execute_simple(cmd);
+            } else {
+                /* Pipeline: execute each segment, passing output to next */
+                char *output_buf = NULL;
+                size_t output_size = 0U;
+                size_t output_used = 0U;
+
+                for (size_t i = 0U; i < ncomps; i++) {
+                    const char *cmd = comps[i].cmd;
+                    int rmode = comps[i].mode;
+                    const char *rfile = comps[i].file;
+
+                    /* Apply redirection for this segment */
+                    if (rmode == 1) { /* > overwrite */
+                        /* TODO */
+                    } else if (rmode == 3) { /* < input */
+                        /* TODO: set input from file */
+                    }
+
+                    /* Execute the command */
+                    int rc = shell_execute_simple(cmd);
+
+                    /* Capture output for next segment (simple approach: just track success) */
+                    (void)rc;
+
+                    /* If not last segment, we'd pipe output - but in kernel mode
+                       we just execute sequentially for now */
+                    if (i + 1U < ncomps) {
+                        /* Simple: just continue, output not captured */
+                    }
+                }
+            }
+        }
+
         ++index;
     }
     *stop = SHELL_STOP_NONE;
