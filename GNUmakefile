@@ -79,7 +79,7 @@ OBJS = $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(C_SOURCES)) \
        $(patsubst src/%.s,$(OBJ_DIR)/%.o,$(ASM_SOURCES))
 DEPS = $(OBJS:.o=.d)
 
-ISO_CONFIG = $(ISO_BOOT_DIR)/limine.conf
+ISO_CONFIG = $(ISO_BOOT_DIR)/boot.conf
 ISO_KERNEL = $(ISO_BOOT_DIR)/clonk.elf
 ISO_FATIMG = $(ISO_BOOT_DIR)/fat32.img
 ISO_CLONKFS_ROOT = $(ISO_BOOT_DIR)/clonkfs-root.img
@@ -224,7 +224,7 @@ $(KERNEL): $(OBJS) linker.lds
 	mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
-$(ISO_CONFIG): iso_root/boot/limine.conf
+$(ISO_CONFIG): iso_root/boot/boot.conf
 	mkdir -p $(dir $@)
 	cp $< $@
 	@touch $(ISO_STAGE_DIR)/boot/clonkfs-root.flag
