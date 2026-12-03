@@ -34,6 +34,8 @@ extern void kclear(void);
 #define SHELL_COL_ERR    0xFF0000
 
 #define SHELL_OP_PIPE    '|'
+#define SHELL_PATH_ENTRIES 4
+#define SHELL_PATH_MAX_LEN 256
 #define SHELL_OP_REDIR_OUT '>'
 #define SHELL_OP_REDIR_APPEND '>'
 #define SHELL_OP_REDIR_IN '<'
@@ -46,6 +48,37 @@ static char shell_cwd[VFS_MAX_PATH] = "/";
 #define SHELL_HISTORY_LIMIT 16
 static char shell_history[SHELL_HISTORY_LIMIT][SHELL_LINE_LEN];
 static int shell_history_count;
+
+/* Search PATH for a command. Directories are hardcoded since there's no
+   environment handling in the freestanding kernel shell. */
+static const char *shell_path_dirs[SHELL_PATH_ENTRIES] = {
+    "/bin", "/usr/bin", "/sbin", "/usr/sbin"
+};
+
+/* Check if cmd exists in any PATH directory. Returns true and sets found_path
+   if found, false otherwise. */
+static bool shell_path_find(const char *cmd, char *found_path, size_t capacity) {
+    for (size_t i = 0U; i < SHELL_PATH_ENTRIES; ++i) {
+        if (shell_path_dirs[i][0] == '\0') continue;
+        size_t len = shell_path_dirs[i][strlen(shell_path_dirs[i]) - 1] == '/'
+                     ? strlen(shell_path_dirs[i]) - 1
+                     : strlen(shell_path_dirs[i]);
+        if (len + 1 + strlen(cmd) >= capacity) continue;
+        char *buf = found_path;
+        for (size_t j = 0U; j < len; ++j) *buf++ = shell_path_dirs[i][j];
+        *buf++ = '/';
+        size_t cmd_len = strlen(cmd);
+        for (size_t j = 0U; j < cmd_len; ++j) *buf++ = cmd[j];
+        *buf = '\0';
+        /* Check if the file exists and is executable */
+        vfs_file f;
+        if (vfs_open(found_path, &f) == 0) {
+            (void)vfs_close(&f);
+            return true;
+        }
+    }
+    return false;
+}
 
 /* Shell variables. Values are plain strings; expansion is a single level so a
    variable can never refer back to itself and recurse. */
@@ -105,7 +138,7 @@ static void shell_copy(char *dst, size_t capacity, const char *src) {
         return;
     }
     size_t i = 0U;
-    while (src[i] != '\0' && i + 1U < capacity) {
+    while (src[i] != '\0' && i + 1 < capacity) {
         dst[i] = src[i];
         ++i;
     }
@@ -124,7 +157,7 @@ static bool shell_valid_var_name(const char *name) {
     if (name == NULL || !shell_is_name_start(name[0])) {
         return false;
     }
-    for (size_t i = 1U; name[i] != '\0'; ++i) {
+    for (size_t i = 1; name[i] != '\0'; ++i) {
         if (!shell_is_name_char(name[i])) {
             return false;
         }
@@ -186,19 +219,19 @@ static bool shell_expand(const char *text, char *output, size_t capacity) {
     size_t j = 0U;
     while (text[i] != '\0') {
         if (text[i] != '$') {
-            if (j + 1U >= capacity) {
+            if (j + 1 >= capacity) {
                 return false;
             }
             output[j++] = text[i++];
             continue;
         }
-        size_t start = i + 1U;
+        size_t start = i + 1;
         size_t end = start;
         while (text[end] != '\0' && shell_is_name_char(text[end])) {
             ++end;
         }
         if (end == start) {
-            if (j + 1U >= capacity) {
+            if (j + 1 >= capacity) {
                 return false;
             }
             output[j++] = '$';
@@ -208,7 +241,7 @@ static bool shell_expand(const char *text, char *output, size_t capacity) {
         char name[SHELL_VAR_NAME_LEN];
         size_t length = end - start;
         if (length >= sizeof(name)) {
-            length = sizeof(name) - 1U;
+            length = sizeof(name) - 1;
         }
         for (size_t k = 0U; k < length; ++k) {
             name[k] = text[start + k];
@@ -217,7 +250,7 @@ static bool shell_expand(const char *text, char *output, size_t capacity) {
         const char *value = shell_var_lookup(name);
         if (value != NULL) {
             for (size_t k = 0U; value[k] != '\0'; ++k) {
-                if (j + 1U >= capacity) {
+                if (j + 1 >= capacity) {
                     return false;
                 }
                 output[j++] = value[k];
@@ -238,7 +271,7 @@ static int shell_tokenize(const char *line) {
         size_t len = 0;
         char raw[SHELL_TOK_LEN];
         while (line[i] != '\0' && line[i] != ' ' && line[i] != '\t' &&
-               len < SHELL_TOK_LEN - 1U) {
+               len < SHELL_TOK_LEN - 1) {
             raw[len++] = line[i++];
         }
         raw[len] = '\0';
@@ -759,9 +792,9 @@ static bool shell_parse_int(const char *text, int64_t *out) {
     bool negative = false;
     if (text[0] == '-') {
         negative = true;
-        i = 1U;
+        i = 1;
     } else if (text[0] == '+') {
-        i = 1U;
+        i = 1;
     }
     if (text[i] == '\0') {
         return false;
@@ -863,7 +896,7 @@ static size_t shell_split_statements(char *text, char **out, size_t capacity) {
     for (;;) {
         while (*cursor == ';' || *cursor == ' ' || *cursor == '\t') ++cursor;
         if (*cursor == '\0') break;
-        if (count == capacity) return capacity + 1U;
+        if (count == capacity) return capacity + 1;
         out[count++] = cursor;
         while (*cursor != '\0' && *cursor != ';') ++cursor;
         if (*cursor == ';') {
@@ -911,14 +944,14 @@ static size_t shell_normalize_statements(char **input, size_t count,
         for (;;) {
             size_t keyword = shell_control_keyword(statement);
             if (keyword == 0U || statement[keyword] == '\0') {
-                if (out_count >= capacity) return capacity + 1U;
+                if (out_count >= capacity) return capacity + 1;
                 output[out_count++] = statement;
                 break;
             }
             statement[keyword] = '\0';
-            if (out_count >= capacity) return capacity + 1U;
+            if (out_count >= capacity) return capacity + 1;
             output[out_count++] = statement;
-            statement += keyword + 1U;
+            statement += keyword + 1;
             while (*statement == ' ' || *statement == '\t') ++statement;
             if (*statement == '\0') break;
         }
@@ -975,13 +1008,13 @@ static size_t shell_execute_if(char **statements, size_t count,
                 kprint("if: missing fi\n", SHELL_COL_ERR);
                 return count;
             }
-            return index + 1U;
+            return index + 1;
         }
         if (body_stop == SHELL_STOP_ELIF) {
             continue;
         }
         if (body_stop == SHELL_STOP_FI) {
-            return index + 1U;
+            return index + 1;
         }
         kprint("if: missing fi\n", SHELL_COL_ERR);
         return count;
@@ -1010,7 +1043,7 @@ static size_t shell_execute_while(char **statements, size_t count,
         kprint("while: missing done\n", SHELL_COL_ERR);
         return count;
     }
-    size_t after = body_end + 1U;
+    size_t after = body_end + 1;
     if (!execute) {
         return after;
     }
@@ -1084,7 +1117,7 @@ static size_t shell_execute_for(char **statements, size_t count,
         kprint("for: missing done\n", SHELL_COL_ERR);
         return count;
     }
-    size_t after = body_end + 1U;
+    size_t after = body_end + 1;
     if (!execute) {
         return after;
     }
@@ -1128,7 +1161,7 @@ static size_t shell_parse_operators(const char *statement,
     size_t n = 0U;
     const char *cursor = statement;
 
-    while (*cursor != '\0' && n + 1U < capacity) {
+    while (*cursor != '\0' && n + 1 < capacity) {
         /* Skip whitespace */
         while (*cursor == ' ' || *cursor == '\t') ++cursor;
 
@@ -1306,7 +1339,7 @@ static size_t shell_execute_list(char **statements, size_t count,
 
         if (execute) {
             /* Execute pipeline: pass output of one command as input to next */
-            if (ncomps == 1U) {
+            if (ncomps == 1) {
                 /* Simple command with possible redirection */
                 const char *cmd = comps[0].cmd;
                 int redirect_mode = comps[0].mode;
@@ -1363,7 +1396,7 @@ static size_t shell_execute_list(char **statements, size_t count,
 
                     /* If not last segment, we'd pipe output - but in kernel mode
                        we just execute sequentially for now */
-                    if (i + 1U < ncomps) {
+                    if (i + 1 < ncomps) {
                         /* Simple: just continue, output not captured */
                     }
                 }
@@ -1461,6 +1494,28 @@ static int shell_dispatch_tokens(int n) {
         return cmd_test(n, false);
     } else if (strcmp(cmd, "[") == 0) {
         return cmd_test(n, true);
+    } else if (strcmp(cmd, "which") == 0) {
+        if (n < 2) {
+            kprint("Usage: which COMMAND\n", SHELL_COL_ERR);
+            return 1;
+        }
+        char found[SHELL_PATH_MAX_LEN];
+        if (shell_path_find(tok(1), found, sizeof(found))) {
+            kprint("which: ", SHELL_COL_OK);
+            kprint(found, SHELL_COL_OK);
+            kprint("\n", SHELL_COL_OK);
+        } else {
+            kprint("which: not found\n", SHELL_COL_ERR);
+        }
+        return 0;
+    }
+
+    /* Try to execute as an external command via PATH search */
+    {
+        char found[SHELL_PATH_MAX_LEN];
+        if (shell_path_find(cmd, found, sizeof(found))) {
+            return shell_execute_simple(found);
+        }
     }
 
     kprint("Unknown command: ", SHELL_COL_ERR);
