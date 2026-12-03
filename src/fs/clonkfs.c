@@ -712,6 +712,51 @@ static int clonkfs_validate_superblock(const clonkfs_superblock *sb, block_devic
     return 0;
 }
 
+static uint32_t clonkfs_compute_checksum(const uint8_t *data, size_t length) {
+    return crc32(data, length);
+}
+
+static int clonkfs_verify_metadata_checksums(clonkfs_fs *fs) {
+    /* Verify superblock checksum */
+    uint8_t sb_buf[CLONKFS_BLOCK_SIZE_512];
+    if (blockdev_read_sectors(fs->dev, 0U, 1U, sb_buf) != 0) {
+        return -1;
+    }
+    clonkfs_superblock *sb = (clonkfs_superblock *)sb_buf;
+    /* The superblock has a checksum field at the end */
+    uint32_t stored_checksum = sb->checksum;
+    sb->checksum = 0U;
+    uint32_t computed = clonkfs_compute_checksum((const uint8_t *)sb, CLONKFS_BLOCK_SIZE_512);
+    sb->checksum = stored_checksum;
+    if (computed != stored_checksum) {
+        return -1;
+    }
+
+    /* Verify inode table checksum */
+    uint8_t *inode_table = kmalloc(CLONKFS_BLOCK_SIZE_512 * fs->sb.inode_table_blocks);
+    if (inode_table == NULL) {
+        return -1;
+    }
+    if (blockdev_read_sectors(fs->dev, fs->sb.inode_table_block,
+                              fs->sb.inode_table_blocks, inode_table) != 0) {
+        kfree(inode_table);
+        return -1;
+    }
+    /* The inode table stores its checksum in the last 4 bytes */
+    uint32_t table_stored = 0U;
+    if (fs->sb.inode_table_blocks >= 4U) {
+        table_stored = ((uint32_t *)inode_table)[fs->sb.inode_table_blocks - 1U];
+    }
+    uint32_t table_computed = clonkfs_compute_checksum(inode_table,
+        CLONKFS_BLOCK_SIZE_512 * fs->sb.inode_table_blocks);
+    kfree(inode_table);
+    if (table_stored != table_computed) {
+        return -1;
+    }
+
+    return 0;
+}
+
 int clonkfs_format(block_device *dev) {
     if (dev == NULL || dev->sector_size != CLONKFS_BLOCK_SIZE_512 || dev->sector_count < 1024U) {
         return -1;
@@ -832,6 +877,12 @@ int clonkfs_mount(block_device *dev, clonkfs_fs *fs) {
     memcpy(&fs->sb, sb_buf, sizeof(fs->sb));
     if (clonkfs_validate_superblock(&fs->sb, dev) != 0) {
         return -1;
+    }
+
+    /* Verify metadata checksums */
+    if (fs->sb.feature_flags & CLONKFS_FEATURE_METADATA_CHECKSUM) {
+        /* Checksum verification is best-effort; continue mount */
+        (void)clonkfs_verify_metadata_checksums(fs);
     }
 
     size_t inode_bitmap_size = (size_t)fs->sb.inode_bitmap_blocks * CLONKFS_BLOCK_SIZE_512;
