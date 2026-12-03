@@ -27,6 +27,9 @@ extern void kclear(void);
 
 static char shell_tokens[SHELL_MAX_TOKENS][SHELL_TOK_LEN];
 static char shell_cwd[VFS_MAX_PATH] = "/";
+#define SHELL_HISTORY_LIMIT 16
+static char shell_history[SHELL_HISTORY_LIMIT][SHELL_TOK_LEN];
+static int shell_history_count;
 
 static void shell_serial_putc(char c) { outb(0x3F8, (uint8_t)c); }
 static void shell_serial_write(const char *s) { while (*s) shell_serial_putc(*s++); }
@@ -128,6 +131,7 @@ static void cmd_help(void) {
         "  rm       - Delete a file",
         "  mkdir    - Create a directory",
         "  rmdir    - Remove an empty directory",
+        "  history  - Show recent commands",
         "F1/F4    - Switch virtual consoles (tty1..tty4)",
         "Paths may be relative to the current directory.",
         NULL
@@ -468,6 +472,13 @@ static void cmd_cd(const char *path) {
     }
 }
 
+static void cmd_history(void) {
+    for (int i = 0; i < shell_history_count; ++i) {
+        kprint(shell_history[i], SHELL_TOK_WHITE);
+        kprint("\n", SHELL_TOK_WHITE);
+    }
+}
+
 void shell_handle_command(const char *cmdline) {
     if (cmdline == NULL) {
         return;
@@ -477,6 +488,28 @@ void shell_handle_command(const char *cmdline) {
         return;
     }
     const char *cmd = tok(0);
+
+    char full_command[SHELL_TOK_LEN];
+    if (shell_join_tokens(0, n, full_command, sizeof(full_command))) {
+        if (shell_history_count == (int)SHELL_HISTORY_LIMIT) {
+            for (int i = 1; i < SHELL_HISTORY_LIMIT; ++i) {
+                size_t j = 0;
+                while (shell_history[i - 1][j] != '\0' && j < SHELL_TOK_LEN) {
+                    shell_history[i - 1][j] = shell_history[i][j];
+                    ++j;
+                }
+                shell_history[i - 1][j] = '\0';
+            }
+            shell_history_count = SHELL_HISTORY_LIMIT - 1;
+        }
+        size_t j = 0;
+        while (full_command[j] != '\0' && j < SHELL_TOK_LEN) {
+            shell_history[shell_history_count][j] = full_command[j];
+            ++j;
+        }
+        shell_history[shell_history_count][j] = '\0';
+        ++shell_history_count;
+    }
 
     if (strcmp(cmd, "help") == 0) {
         cmd_help();
@@ -538,6 +571,8 @@ void shell_handle_command(const char *cmdline) {
     } else if (strcmp(cmd, "rmdir") == 0) {
         if (n >= 2) cmd_rmdir(tok(1));
         else kprint("Usage: rmdir <path>\n", SHELL_COL_ERR);
+    } else if (strcmp(cmd, "history") == 0) {
+        cmd_history();
     } else {
         kprint("Unknown command: ", SHELL_COL_ERR);
         kprint(cmd, SHELL_COL_ERR);
