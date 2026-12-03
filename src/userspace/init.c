@@ -39,6 +39,7 @@ static size_t history_count;
 static size_t history_nav_index;
 static bool history_nav_active;
 static char history_nav_buffer[INPUT_BUFFER_SIZE];
+static char history_draft_buffer[INPUT_BUFFER_SIZE];
 static char previous_cwd[CLONK_FS_MAX_PATH];
 static bool previous_cwd_valid;
 static char read_validation_buffer;
@@ -4482,9 +4483,39 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
             if (esc_len == 1U) {
                 if (character == 'A') {
                     /* Arrow Up: navigate history back. */
-                    if (history_nav_index > 0U) {
-                        --history_nav_index;
-                        size_t src = history_nav_index - 1U;
+                    if (history_nav_index == 0U) {
+                        if (history_count > 0U) {
+                            history_nav_index = 1U;
+                            for (size_t i = 0U; i < INPUT_BUFFER_SIZE; ++i) {
+                                history_draft_buffer[i] = buffer[i];
+                            }
+                            history_nav_active = true;
+                            size_t src = history_count - history_nav_index;
+                            size_t copy_len = 0U;
+                            while (history_lines[src][copy_len] != '\0' &&
+                                   copy_len < INPUT_BUFFER_SIZE - 1U) {
+                                history_nav_buffer[copy_len] = history_lines[src][copy_len];
+                                ++copy_len;
+                            }
+                            history_nav_buffer[copy_len] = '\0';
+                            size_t copy_len2 = copy_len;
+                            if (copy_len2 > length) {
+                                while (length > 0U) {
+                                    buffer[--length] = '\0';
+                                }
+                            }
+                            for (size_t i = 0U; i < copy_len; ++i) {
+                                buffer[i] = history_nav_buffer[i];
+                            }
+                            length = copy_len;
+                            buffer[length] = '\0';
+                            for (size_t i = 0U; i < length; ++i) {
+                                (void)write_character(buffer[i]);
+                            }
+                        }
+                    } else if (history_nav_index > 0U && history_nav_index < history_count) {
+                        ++history_nav_index;
+                        size_t src = history_count - history_nav_index;
                         size_t copy_len = 0U;
                         while (history_lines[src][copy_len] != '\0' &&
                                copy_len < INPUT_BUFFER_SIZE - 1U) {
@@ -4515,27 +4546,47 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
                     /* Arrow Down: navigate history forward. */
                     if (history_nav_index > 0U) {
                         --history_nav_index;
-                        size_t src = history_nav_index - 1U;
-                        size_t copy_len = 0U;
-                        while (history_lines[src][copy_len] != '\0' &&
-                               copy_len < INPUT_BUFFER_SIZE - 1U) {
-                            history_nav_buffer[copy_len] = history_lines[src][copy_len];
-                            ++copy_len;
-                        }
-                        history_nav_buffer[copy_len] = '\0';
-                        size_t copy_len2 = copy_len;
-                        if (copy_len2 > length) {
-                            while (length > 0U) {
-                                buffer[--length] = '\0';
+                        if (history_nav_index == 0U) {
+                            /* Back to current line. */
+                            history_nav_active = false;
+                            size_t copy_len = 0U;
+                            while (history_draft_buffer[copy_len] != '\0' &&
+                                   copy_len < INPUT_BUFFER_SIZE - 1U) {
+                                history_nav_buffer[copy_len] = history_draft_buffer[copy_len];
+                                ++copy_len;
                             }
-                        }
-                        for (size_t i = 0U; i < copy_len; ++i) {
-                            buffer[i] = history_nav_buffer[i];
-                        }
-                        length = copy_len;
-                        buffer[length] = '\0';
-                        for (size_t i = 0U; i < length; ++i) {
-                            (void)write_character(buffer[i]);
+                            history_nav_buffer[copy_len] = '\0';
+                            for (size_t i = 0U; i < copy_len; ++i) {
+                                buffer[i] = history_nav_buffer[i];
+                            }
+                            length = copy_len;
+                            buffer[length] = '\0';
+                            for (size_t i = 0U; i < length; ++i) {
+                                (void)write_character(buffer[i]);
+                            }
+                        } else {
+                            size_t src = history_count - history_nav_index;
+                            size_t copy_len = 0U;
+                            while (history_lines[src][copy_len] != '\0' &&
+                                   copy_len < INPUT_BUFFER_SIZE - 1U) {
+                                history_nav_buffer[copy_len] = history_lines[src][copy_len];
+                                ++copy_len;
+                            }
+                            history_nav_buffer[copy_len] = '\0';
+                            size_t copy_len2 = copy_len;
+                            if (copy_len2 > length) {
+                                while (length > 0U) {
+                                    buffer[--length] = '\0';
+                                }
+                            }
+                            for (size_t i = 0U; i < copy_len; ++i) {
+                                buffer[i] = history_nav_buffer[i];
+                            }
+                            length = copy_len;
+                            buffer[length] = '\0';
+                            for (size_t i = 0U; i < length; ++i) {
+                                (void)write_character(buffer[i]);
+                            }
                         }
                     }
                     esc_len = 0U;
@@ -4570,6 +4621,8 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
 static void run_shell(void) {
     for (;;) {
         size_t length = 0U;
+        history_nav_index = 0U;
+        history_nav_active = false;
         if (!read_shell_line("Clonk$ ", input_buffer, sizeof(input_buffer),
                              &length)) {
             (void)write_text("\nInput unavailable; returning to the kernel shell.\n");

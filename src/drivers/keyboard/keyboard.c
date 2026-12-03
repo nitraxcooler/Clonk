@@ -110,15 +110,17 @@ void keyboard_handler(void) {
        shift_pressed = !released;
        return;
    }
-   if (released) return;
-
-   /* Extended key sequences: prefix 0xE0, then arrow key code. */
-   if (!released && scancode == 0xE0) {
+   /* Extended key sequences: E0 prefix, then usage code (0x52 up / 0x54 down). */
+   if (scancode == 0xE0) {
        arrow_prefix = true;
        return;
    }
+   if (released) {
+       arrow_prefix = false;
+       return;
+   }
    if (arrow_prefix && !released) {
-       if (code == 0x52U) {
+       if (code == 0x52U || code == 0x72U) {
            /* Up arrow: queue ESC [ A */
            uint32_t tty = tty_active_index();
            if (user_mode_active && process_has_keyboard_waiters(tty)) {
@@ -138,7 +140,7 @@ void keyboard_handler(void) {
            }
            arrow_prefix = false;
            return;
-       } else if (code == 0x54U) {
+       } else if (code == 0x54U || code == 0x50U) {
            /* Down arrow: queue ESC [ B */
            uint32_t tty = tty_active_index();
            if (user_mode_active && process_has_keyboard_waiters(tty)) {
