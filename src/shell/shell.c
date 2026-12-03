@@ -479,6 +479,17 @@ static void cmd_history(void) {
     }
 }
 
+int shell_history_size(void) {
+    return shell_history_count;
+}
+
+const char *shell_history_entry(int index_from_newest) {
+    if (index_from_newest < 0 || index_from_newest >= shell_history_count) {
+        return "";
+    }
+    return shell_history[shell_history_count - 1 - index_from_newest];
+}
+
 void shell_handle_command(const char *cmdline) {
     if (cmdline == NULL) {
         return;

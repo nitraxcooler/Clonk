@@ -18,6 +18,10 @@ static bool shift_pressed;
 static bool arrow_prefix;
 static char kernel_line[CLONK_VT_COUNT][TTY_LINE_LIMIT];
 static size_t kernel_line_length[CLONK_VT_COUNT];
+static bool kernel_esc_state[CLONK_VT_COUNT];
+static uint8_t kernel_esc_len[CLONK_VT_COUNT];
+static int kernel_history_nav[CLONK_VT_COUNT];
+static char kernel_history_draft[CLONK_VT_COUNT][TTY_LINE_LIMIT];
 
 static const char scancode_ascii[128] = {
    0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
@@ -91,7 +95,28 @@ void keyboard_init(void) {
    for (uint32_t tty = 0U; tty < CLONK_VT_COUNT; ++tty) {
        kernel_line[tty][0] = '\0';
        kernel_line_length[tty] = 0U;
+       kernel_esc_state[tty] = false;
+       kernel_esc_len[tty] = 0U;
+       kernel_history_nav[tty] = 0;
+       kernel_history_draft[tty][0] = '\0';
    }
+}
+
+/* Replace the kernel shell's current line with the given text, erasing the
+   on-screen line first so history navigation does not append. */
+static void kernel_replace_line(uint32_t tty, const char *text) {
+   while (kernel_line_length[tty] > 0U) {
+       kbackspace();
+       --kernel_line_length[tty];
+   }
+   size_t length = 0U;
+   while (text[length] != '\0' && length < TTY_LINE_LIMIT - 1U) {
+       kernel_line[tty][length] = text[length];
+       kputc(text[length], 0x00FFFFU);
+       ++length;
+   }
+   kernel_line_length[tty] = length;
+   kernel_line[tty][length] = '\0';
 }
 
 static bool keyboard_function_key(uint8_t code, uint32_t *tty) {
@@ -239,6 +264,50 @@ void keyboard_process_pending(void) {
    char character;
    if (!tty_try_read_char(tty, &character)) return;
 
+   if (kernel_esc_state[tty]) {
+       if (kernel_esc_len[tty] == 0U && character == '[') {
+           kernel_esc_len[tty] = 1U;
+           return;
+       }
+       if (kernel_esc_len[tty] == 1U) {
+           if (character == 'A') {
+               if (kernel_history_nav[tty] < shell_history_size()) {
+                   if (kernel_history_nav[tty] == 0) {
+                       for (size_t i = 0U; i < TTY_LINE_LIMIT; ++i) {
+                           kernel_history_draft[tty][i] = kernel_line[tty][i];
+                       }
+                   }
+                   ++kernel_history_nav[tty];
+                   kernel_replace_line(tty, shell_history_entry(kernel_history_nav[tty] - 1));
+               }
+               kernel_esc_state[tty] = false;
+               kernel_esc_len[tty] = 0U;
+               return;
+           }
+           if (character == 'B') {
+               if (kernel_history_nav[tty] > 0) {
+                   --kernel_history_nav[tty];
+                   if (kernel_history_nav[tty] == 0) {
+                       kernel_replace_line(tty, kernel_history_draft[tty]);
+                   } else {
+                       kernel_replace_line(tty, shell_history_entry(kernel_history_nav[tty] - 1));
+                   }
+               }
+               kernel_esc_state[tty] = false;
+               kernel_esc_len[tty] = 0U;
+               return;
+           }
+       }
+       kernel_esc_state[tty] = false;
+       kernel_esc_len[tty] = 0U;
+       return;
+   }
+   if (character == '\x1b') {
+       kernel_esc_state[tty] = true;
+       kernel_esc_len[tty] = 0U;
+       return;
+   }
+
    if (character == '\n') {
        kputc('\n', 0xFFFFFFU);
        kernel_line[tty][kernel_line_length[tty]] = '\0';
@@ -252,6 +321,9 @@ void keyboard_process_pending(void) {
        }
        kernel_line_length[tty] = 0U;
        kernel_line[tty][0] = '\0';
+       kernel_history_nav[tty] = 0;
+       kernel_esc_state[tty] = false;
+       kernel_esc_len[tty] = 0U;
        kprint("Clonk:> ", 0x00FFFFU);
    } else if (character == '\b') {
        if (kernel_line_length[tty] > 0U) {
