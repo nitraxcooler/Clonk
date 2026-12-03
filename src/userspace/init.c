@@ -4790,6 +4790,12 @@ static void execute_line(char *line) {
                 operator_kind = 3;
                 break;
             }
+            if (*cursor == '|') {
+                separator = cursor;
+                next = cursor + 1;
+                operator_kind = 4;
+                break;
+            }
         }
         if (separator != NULL) *separator = '\0';
 
