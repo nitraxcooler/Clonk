@@ -4449,7 +4449,6 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
         if (syscall2(CLONK_SYS_READ, (uint64_t)(uintptr_t)&character, 1U) != 1) {
             return false;
         }
-
         if (character == '\n') {
             (void)write_text("\n");
             if (too_long) {
@@ -4475,6 +4474,11 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
             }
             continue;
         }
+        if (character == '\x1b') {
+            esc_state = true;
+            esc_len = 0U;
+            continue;
+        }
         if (esc_state) {
             if (esc_len == 0U && character == '[') {
                 esc_buf[esc_len++] = character;
@@ -4498,11 +4502,9 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
                                 ++copy_len;
                             }
                             history_nav_buffer[copy_len] = '\0';
-                            size_t copy_len2 = copy_len;
-                            if (copy_len2 > length) {
-                                while (length > 0U) {
-                                    buffer[--length] = '\0';
-                                }
+                            while (length > 0U) {
+                                (void)write_character('\b');
+                                --length;
                             }
                             for (size_t i = 0U; i < copy_len; ++i) {
                                 buffer[i] = history_nav_buffer[i];
@@ -4523,11 +4525,9 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
                             ++copy_len;
                         }
                         history_nav_buffer[copy_len] = '\0';
-                        size_t copy_len2 = copy_len;
-                        if (copy_len2 > length) {
-                            while (length > 0U) {
-                                buffer[--length] = '\0';
-                            }
+                        while (length > 0U) {
+                            (void)write_character('\b');
+                            --length;
                         }
                         for (size_t i = 0U; i < copy_len; ++i) {
                             buffer[i] = history_nav_buffer[i];
@@ -4556,6 +4556,10 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
                                 ++copy_len;
                             }
                             history_nav_buffer[copy_len] = '\0';
+                            while (length > 0U) {
+                                (void)write_character('\b');
+                                --length;
+                            }
                             for (size_t i = 0U; i < copy_len; ++i) {
                                 buffer[i] = history_nav_buffer[i];
                             }
@@ -4573,11 +4577,9 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
                                 ++copy_len;
                             }
                             history_nav_buffer[copy_len] = '\0';
-                            size_t copy_len2 = copy_len;
-                            if (copy_len2 > length) {
-                                while (length > 0U) {
-                                    buffer[--length] = '\0';
-                                }
+                            while (length > 0U) {
+                                (void)write_character('\b');
+                                --length;
                             }
                             for (size_t i = 0U; i < copy_len; ++i) {
                                 buffer[i] = history_nav_buffer[i];
@@ -4595,11 +4597,6 @@ static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
                 }
                 esc_len = 0U;
                 esc_state = false;
-                continue;
-            }
-            if (character == '\x1b') {
-                esc_state = true;
-                esc_len = 0U;
                 continue;
             }
             /* Other characters reset escape state. */

@@ -110,7 +110,7 @@ void keyboard_handler(void) {
        shift_pressed = !released;
        return;
    }
-   /* Extended key sequences: E0 prefix, then usage code (0x52 up / 0x54 down). */
+   /* Extended key sequences: E0 prefix, then AT scancode (0x48 up / 0x50 down). */
    if (scancode == 0xE0) {
        arrow_prefix = true;
        return;
@@ -120,7 +120,7 @@ void keyboard_handler(void) {
        return;
    }
    if (arrow_prefix && !released) {
-       if (code == 0x52U || code == 0x72U) {
+       if (code == 0x48U || code == 0x52U || code == 0x72U) {
            /* Up arrow: queue ESC [ A */
            uint32_t tty = tty_active_index();
            if (user_mode_active && process_has_keyboard_waiters(tty)) {
