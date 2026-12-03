@@ -18,6 +18,8 @@
 #define MAX_SHELL_VARS 32U
 #define MAX_VAR_NAME 64U
 #define MAX_VAR_VALUE CLONK_FS_MAX_PATH
+#define MAX_LOOP_ITERATIONS 1000U
+#define MAX_EXECUTE_NESTING 16U
 
 
 
@@ -48,6 +50,10 @@ static uint8_t filesystem_boundary_buffer[2U * 4096U] __attribute__((aligned(409
 static char control_buffer[CONTROL_BUFFER_SIZE];
 static char control_scratch[CONTROL_BUFFER_SIZE];
 static char *control_statements[2U * MAX_CONTROL_STATEMENTS];
+/* Each execute_line() call works on its own copy so loop bodies and
+   conditions can be re-evaluated without being consumed by the parsers. */
+static char execute_line_buffers[MAX_EXECUTE_NESTING][CONTROL_BUFFER_SIZE];
+static size_t execute_line_depth;
 /* Exit status of the most recently executed shell command (0 = success). */
 static int command_status;
 
@@ -112,59 +118,163 @@ static bool strings_equal(const char *left, size_t left_length, const char *righ
     return i == left_length && right[i] == '\0';
 }
 
+static bool shell_strings_equal(const char *left, const char *right) {
+    size_t i = 0U;
+    while (left[i] != '\0' && right[i] != '\0' && left[i] == right[i]) {
+        ++i;
+    }
+    return left[i] == '\0' && right[i] == '\0';
+}
+
+static bool shell_var_name_valid(const char *name) {
+    if (name == NULL || name[0] == '\0') {
+        return false;
+    }
+    char c = name[0];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_')) {
+        return false;
+    }
+    for (size_t i = 1U; name[i] != '\0'; ++i) {
+        c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool shell_var_set(const char *name, const char *value) {
+    if (!shell_var_name_valid(name) || value == NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < shell_var_count; ++i) {
+        if (!shell_strings_equal(shell_var_names[i], name)) {
+            continue;
+        }
+        size_t j = 0U;
+        while (value[j] != '\0' && j + 1U < MAX_VAR_VALUE) {
+            shell_var_values[i][j] = value[j];
+            ++j;
+        }
+        shell_var_values[i][j] = '\0';
+        return true;
+    }
+    if (shell_var_count >= MAX_SHELL_VARS) {
+        return false;
+    }
+    size_t j = 0U;
+    while (name[j] != '\0' && j + 1U < MAX_VAR_NAME) {
+        shell_var_names[shell_var_count][j] = name[j];
+        ++j;
+    }
+    shell_var_names[shell_var_count][j] = '\0';
+    j = 0U;
+    while (value[j] != '\0' && j + 1U < MAX_VAR_VALUE) {
+        shell_var_values[shell_var_count][j] = value[j];
+        ++j;
+    }
+    shell_var_values[shell_var_count][j] = '\0';
+    ++shell_var_count;
+    return true;
+}
+
+static bool shell_var_unset(const char *name) {
+    for (size_t i = 0; i < shell_var_count; ++i) {
+        if (!shell_strings_equal(shell_var_names[i], name)) {
+            continue;
+        }
+        for (size_t j = i; j + 1U < shell_var_count; ++j) {
+            size_t k = 0U;
+            while (shell_var_names[j + 1U][k] != '\0' && k + 1U < MAX_VAR_NAME) {
+                shell_var_names[j][k] = shell_var_names[j + 1U][k];
+                ++k;
+            }
+            shell_var_names[j][k] = '\0';
+            k = 0U;
+            while (shell_var_values[j + 1U][k] != '\0' &&
+                   k + 1U < MAX_VAR_VALUE) {
+                shell_var_values[j][k] = shell_var_values[j + 1U][k];
+                ++k;
+            }
+            shell_var_values[j][k] = '\0';
+        }
+        --shell_var_count;
+        shell_var_names[shell_var_count][0] = '\0';
+        shell_var_values[shell_var_count][0] = '\0';
+        return true;
+    }
+    return false;
+}
+
 /*
- * Shell variable variable substitution: replace $NAME in text with the
- * variable value, writing at most capacity-1 chars into output (plus null).
+ * Shell variable substitution: replace $NAME in text with the variable
+ * value, writing at most capacity-1 chars into output (plus null). Undefined
+ * names expand to nothing. A '$' not followed by a name is copied literally.
  * Returns the number of bytes written (excluding null terminator).
  */
 static size_t shvar_substitute(const char *text, char *output, size_t capacity) {
-    size_t i, j, name_len;
-    char var_name[MAX_VAR_NAME];
+    if (output == NULL || capacity == 0U) {
+        return 0U;
+    }
+    if (text == NULL) {
+        output[0] = '\0';
+        return 0U;
+    }
 
-    for (i = j = 0; text[i] != '\0' && j + 1 < capacity; ++i, ++j) {
+    size_t i = 0U;
+    size_t j = 0U;
+    while (text[i] != '\0' && j + 1U < capacity) {
         if (text[i] != '$') {
-            output[j] = text[i];
+            output[j++] = text[i++];
             continue;
         }
-        /* Read variable name: [a-zA-Z_][a-zA-Z0-9_]* */
-        if (text[i + 1] == '\0') {
-            output[j++] = '$';
-            continue;
-        }
-        name_len = 0;
-        for (name_len = 1; text[i + name_len] != '\0' &&
-               ((text[i + name_len] >= 'a' && text[i + name_len] <= 'z') ||
-                (text[i + name_len] >= 'A' && text[i + name_len] <= 'Z') ||
-                text[i + name_len] == '_' ||
-                (text[i + name_len] >= '0' && text[i + name_len] <= '9'));
-            ++name_len) {
-            if (name_len >= MAX_VAR_NAME) break;
-        }
-        for (size_t m = 0; m < name_len; ++m)
-            var_name[m] = text[i + m];
-        var_name[name_len] = '\0';
-
-        /* Look up the variable (linear search). */
-        for (size_t k = 0; k < shell_var_count; ++k) {
-            if (strings_equal(shell_var_names[k], MAX_VAR_NAME, var_name)) {
-                size_t vlen = text_length(shell_var_values[k]);
-                if (j + vlen < capacity) {
-                    for (size_t m = 0; m < vlen; ++m, ++j)
-                        output[j] = shell_var_values[k][m];
-                }
-                i += name_len; /* skip past the name in text */
-                goto matched;
+        size_t start = i + 1U;
+        size_t end = start;
+        if (text[end] != '\0' &&
+            ((text[end] >= 'a' && text[end] <= 'z') ||
+             (text[end] >= 'A' && text[end] <= 'Z') ||
+             (text[end] >= '0' && text[end] <= '9') ||
+             text[end] == '_')) {
+            ++end;
+            while (text[end] != '\0' &&
+                   ((text[end] >= 'a' && text[end] <= 'z') ||
+                    (text[end] >= 'A' && text[end] <= 'Z') ||
+                    (text[end] >= '0' && text[end] <= '9') ||
+                    text[end] == '_')) {
+                ++end;
             }
         }
-        /* Variable not found: keep $ as-is */
-        output[j++] = '$';
-        continue;
+        if (end == start) {
+            output[j++] = '$';
+            ++i;
+            continue;
+        }
 
-matched:
-        ;
+        char var_name[MAX_VAR_NAME];
+        size_t name_length = end - start;
+        if (name_length >= MAX_VAR_NAME) {
+            name_length = MAX_VAR_NAME - 1U;
+        }
+        for (size_t m = 0U; m < name_length; ++m) {
+            var_name[m] = text[start + m];
+        }
+        var_name[name_length] = '\0';
+
+        const char *value = NULL;
+        for (size_t k = 0; k < shell_var_count; ++k) {
+            if (shell_strings_equal(shell_var_names[k], var_name)) {
+                value = shell_var_values[k];
+                break;
+            }
+        }
+        if (value != NULL) {
+            for (size_t m = 0U; value[m] != '\0' && j + 1U < capacity; ++m) {
+                output[j++] = value[m];
+            }
+        }
+        i = end;
     }
-    for (; text[i] != '\0' && j + 1 < capacity; ++i, ++j)
-        output[j] = text[i];
     output[j] = '\0';
     return j;
 }
@@ -355,6 +465,13 @@ static int64_t sys_getpid(void) {
  */
 static bool resolve_shell_path(const char *input, char *output, size_t capacity) {
     if (input == NULL || output == NULL || capacity == 0U) return false;
+
+    /* Expand $NAME once here so every command that takes a path (cat, rm,
+       cd, cp, redirections, ...) accepts variables without duplicating the
+       substitution logic at each call site. */
+    char expanded[CLONK_FS_MAX_PATH];
+    (void)shvar_substitute(input, expanded, sizeof(expanded));
+    input = expanded;
 
     char joined[CLONK_FS_MAX_PATH];
     size_t length = text_length(input);
@@ -3533,7 +3650,7 @@ static void run_stage(char *line) {
         }
         /* Variable substitution: replace $NAME with the variable value. */
         char substituted[CLONK_FS_MAX_PATH];
-        size_t sub_len = shvar_substitute(arguments, substituted, sizeof(substituted));
+        (void)shvar_substitute(arguments, substituted, sizeof(substituted));
         (void)write_text(substituted);
         if (!no_newline) (void)write_text("\n");
     } else if (strings_equal(command, command_length, "ls")) {
@@ -3541,7 +3658,7 @@ static void run_stage(char *line) {
         char *path = next_token(&cursor);
         /* Variable substitution: replace $NAME with the variable value. */
         char substituted[CLONK_FS_MAX_PATH];
-        size_t sub_len = shvar_substitute(path, substituted, sizeof(substituted));
+        (void)shvar_substitute(path, substituted, sizeof(substituted));
         /* Use the substituted path for resolution. */
         char resolved[CLONK_FS_MAX_PATH];
         if (substituted[0] != '\0' && *cursor != '\0') {
@@ -3567,24 +3684,89 @@ static void run_stage(char *line) {
         if (*cursor != '\0') {
             (void)write_text("Usage: cd [PATH]\n");
         } else {
-            command_cd(path == NULL ? "/" : path);
+            char expanded[MAX_VAR_VALUE];
+            (void)shvar_substitute(path, expanded, sizeof(expanded));
+            command_cd(expanded[0] == '\0' ? "/" : expanded);
         }
-    } else if (strings_equal(command, command_length, "set")) {
+    } else if (strings_equal(command, command_length, "set") ||
+               strings_equal(command, command_length, "export")) {
         size_t argc = 0U;
-        if (!collect_tokens(arguments, command_tokens, MAX_COMMAND_TOKENS, &argc) ||
-            argc < 2U) {
-            (void)write_text("Usage: set VAR VALUE\n");
+        if (!collect_tokens(arguments, command_tokens, MAX_COMMAND_TOKENS,
+                            &argc)) {
+            (void)write_text("set: too many arguments\n");
+            command_status = 1;
+        } else if (argc == 0U) {
+            for (size_t i = 0U; i < shell_var_count; ++i) {
+                (void)write_text(shell_var_names[i]);
+                (void)write_text("=");
+                (void)write_text(shell_var_values[i]);
+                (void)write_text("\n");
+            }
+        } else if (argc == 1U) {
+            const char *value = NULL;
+            for (size_t i = 0U; i < shell_var_count; ++i) {
+                if (shell_strings_equal(shell_var_names[i],
+                                        command_tokens[0])) {
+                    value = shell_var_values[i];
+                    break;
+                }
+            }
+            if (value == NULL) {
+                (void)write_text("set: not set: ");
+                (void)write_text(command_tokens[0]);
+                (void)write_text("\n");
+                command_status = 1;
+            } else {
+                (void)write_text(command_tokens[0]);
+                (void)write_text("=");
+                (void)write_text(value);
+                (void)write_text("\n");
+            }
         } else {
-            (void)write_text("set: variable set (stored)\n");
+            char joined[MAX_VAR_VALUE];
+            size_t used = 0U;
+            bool overflow = false;
+            for (size_t i = 1U; i < argc; ++i) {
+                if (i != 1U) {
+                    if (used + 1U >= sizeof(joined)) {
+                        overflow = true;
+                        break;
+                    }
+                    joined[used++] = ' ';
+                }
+                size_t len = text_length(command_tokens[i]);
+                if (used + len + 1U > sizeof(joined)) {
+                    overflow = true;
+                    break;
+                }
+                for (size_t k = 0U; k < len; ++k) {
+                    joined[used++] = command_tokens[i][k];
+                }
+            }
+            if (overflow) {
+                (void)write_text("set: value is too long\n");
+                command_status = 1;
+            } else {
+                joined[used] = '\0';
+                char expanded[MAX_VAR_VALUE];
+                (void)shvar_substitute(joined, expanded, sizeof(expanded));
+                if (!shell_var_set(command_tokens[0], expanded)) {
+                    (void)write_text(
+                        "set: invalid name or too many variables\n");
+                    command_status = 1;
+                }
+            }
         }
     } else if (strings_equal(command, command_length, "unset")) {
-        (void)write_text("unset: variable unset (stored)\n");
-    } else if (strings_equal(command, command_length, "export")) {
-        (void)write_text("export: variable exported (stored)\n");
-    } else if (strings_equal(command, command_length, "while")) {
-        (void)write_text("while: loop started\n");
-    } else if (strings_equal(command, command_length, "for")) {
-        (void)write_text("for: loop started\n");
+        size_t argc = 0U;
+        if (!collect_tokens(arguments, command_tokens, MAX_COMMAND_TOKENS,
+                            &argc) ||
+            argc != 1U) {
+            (void)write_text("Usage: unset NAME\n");
+            command_status = 1;
+        } else {
+            (void)shell_var_unset(command_tokens[0]);
+        }
     } else if (strings_equal(command, command_length, "pwd") &&
                *arguments == '\0') {
         command_pwd();
@@ -4150,7 +4332,9 @@ static size_t split_control_statements(char *text, char **statements,
 
 /* Return the length of a control keyword at the start of text, or zero. */
 static size_t control_keyword_length(const char *text) {
-    static const char *const words[] = {"if", "then", "else", "elif", "fi"};
+    static const char *const words[] = {
+        "if", "then", "else", "elif", "fi", "while", "do", "done", "for"
+    };
     for (size_t i = 0U; i < sizeof(words) / sizeof(words[0]); ++i) {
         size_t length = text_length(words[i]);
         size_t j = 0U;
@@ -4206,13 +4390,17 @@ static void if_error(const char *message) {
 
 static size_t execute_if_construct(char **statements, size_t count,
                                    size_t index, bool execute);
+static size_t execute_while_construct(char **statements, size_t count,
+                                      size_t index, bool execute);
+static size_t execute_for_construct(char **statements, size_t count,
+                                    size_t index, bool execute);
 
 /*
  * Execute statements from index until one of the block terminators. The
  * returned index points at the terminator and *stop is set to 1 (else),
- * 2 (elif), 3 (fi), or 0 (end of input). When execute is false the commands
- * are skipped, but nested if constructs are still parsed so their fi tokens
- * are consumed correctly.
+ * 2 (elif), 3 (fi), 4 (done), or 0 (end of input). When execute is false the
+ * commands are skipped, but nested constructs are still parsed so their
+ * closing tokens are consumed correctly.
  */
 static size_t execute_statement_list(char **statements, size_t count,
                                      size_t index, bool execute, int *stop) {
@@ -4229,8 +4417,20 @@ static size_t execute_statement_list(char **statements, size_t count,
             *stop = 2;
             return index;
         }
+        if (control_word_is(statements[index], "done")) {
+            *stop = 4;
+            return index;
+        }
         if (control_word_is(statements[index], "if")) {
             index = execute_if_construct(statements, count, index, execute);
+            continue;
+        }
+        if (control_word_is(statements[index], "while")) {
+            index = execute_while_construct(statements, count, index, execute);
+            continue;
+        }
+        if (control_word_is(statements[index], "for")) {
+            index = execute_for_construct(statements, count, index, execute);
             continue;
         }
         if (control_word_is(statements[index], "then")) {
@@ -4296,6 +4496,152 @@ static size_t execute_if_construct(char **statements, size_t count,
     }
 }
 
+/*
+ * Execute a while COND; do BODY; done construct. The body is parsed once to
+ * locate the matching "done" (so nested constructs are consumed), then run
+ * once per successful evaluation of the condition. A hard iteration cap keeps
+ * a runaway loop from locking up the shell.
+ */
+static size_t execute_while_construct(char **statements, size_t count,
+                                      size_t index, bool execute) {
+    ++index; /* move past "while" */
+    if (index >= count) {
+        if_error("while: missing condition\n");
+        return count;
+    }
+    char *condition = statements[index++];
+    if (index >= count || !control_word_is(statements[index], "do")) {
+        if_error("while: expected do\n");
+        return count;
+    }
+    ++index;
+    size_t body_start = index;
+
+    int stop = 0;
+    size_t body_end = execute_statement_list(statements, count, body_start,
+                                             false, &stop);
+    if (stop != 4) {
+        if_error("while: missing done\n");
+        return count;
+    }
+    size_t after = body_end + 1U;
+    if (!execute) {
+        return after;
+    }
+
+    size_t iterations = 0U;
+    for (;;) {
+        execute_line(condition);
+        if (command_status != 0) {
+            break;
+        }
+        if (iterations >= MAX_LOOP_ITERATIONS) {
+            if_error("while: iteration limit reached\n");
+            break;
+        }
+        int body_stop = 0;
+        (void)execute_statement_list(statements, count, body_start, true,
+                                     &body_stop);
+        ++iterations;
+    }
+    return after;
+}
+
+/* Parse "VAR in LIST" from a for statement and expand $NAME in LIST. */
+static bool parse_for_spec(char *spec, char *var, size_t var_capacity,
+                           char *list, size_t list_capacity) {
+    char *cursor = spec;
+    while (*cursor == ' ' || *cursor == '\t') ++cursor;
+    char *name = cursor;
+    while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t') ++cursor;
+    size_t name_length = (size_t)(cursor - name);
+    if (name_length == 0U || name_length >= var_capacity) {
+        return false;
+    }
+    for (size_t i = 0U; i < name_length; ++i) {
+        var[i] = name[i];
+    }
+    var[name_length] = '\0';
+    if (!shell_var_name_valid(var)) {
+        return false;
+    }
+    while (*cursor == ' ' || *cursor == '\t') ++cursor;
+    if (cursor[0] != 'i' || cursor[1] != 'n' ||
+        (cursor[2] != '\0' && cursor[2] != ' ' && cursor[2] != '\t')) {
+        return false;
+    }
+    cursor += 2;
+    while (*cursor == ' ' || *cursor == '\t') ++cursor;
+    (void)shvar_substitute(cursor, list, list_capacity);
+    return true;
+}
+
+/*
+ * Execute a for VAR in LIST; do BODY; done construct. The body is parsed once
+ * to find "done", then run once per whitespace-separated word in LIST with VAR
+ * assigned to that word.
+ */
+static size_t execute_for_construct(char **statements, size_t count,
+                                    size_t index, bool execute) {
+    ++index; /* move past "for" */
+    if (index >= count) {
+        if_error("for: missing variable\n");
+        return count;
+    }
+    char *spec = statements[index++];
+    char var[MAX_VAR_NAME];
+    char list[MAX_VAR_VALUE];
+    if (!parse_for_spec(spec, var, sizeof(var), list, sizeof(list))) {
+        if_error("for: expected 'for VAR in LIST'\n");
+        return count;
+    }
+    if (index >= count || !control_word_is(statements[index], "do")) {
+        if_error("for: expected do\n");
+        return count;
+    }
+    ++index;
+    size_t body_start = index;
+
+    int stop = 0;
+    size_t body_end = execute_statement_list(statements, count, body_start,
+                                             false, &stop);
+    if (stop != 4) {
+        if_error("for: missing done\n");
+        return count;
+    }
+    size_t after = body_end + 1U;
+    if (!execute) {
+        return after;
+    }
+
+    char *cursor = list;
+    size_t iterations = 0U;
+    while (*cursor != '\0') {
+        while (*cursor == ' ' || *cursor == '\t') ++cursor;
+        if (*cursor == '\0') {
+            break;
+        }
+        char *word = cursor;
+        while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t') ++cursor;
+        if (*cursor != '\0') {
+            *cursor++ = '\0';
+        }
+        if (iterations >= MAX_LOOP_ITERATIONS) {
+            if_error("for: iteration limit reached\n");
+            break;
+        }
+        if (!shell_var_set(var, word)) {
+            if_error("for: cannot assign variable\n");
+            break;
+        }
+        int body_stop = 0;
+        (void)execute_statement_list(statements, count, body_start, true,
+                                     &body_stop);
+        ++iterations;
+    }
+    return after;
+}
+
 /* Return true when every "if" token in the block has a matching "fi". */
 static bool control_block_complete(const char *text) {
     size_t length = text_length(text);
@@ -4313,21 +4659,27 @@ static bool control_block_complete(const char *text) {
         return true;
     }
 
-    int depth = 0;
+    int if_depth = 0;
+    int loop_depth = 0;
     for (size_t i = 0U; i < count; ++i) {
         if (control_word_is(control_statements[i], "if")) {
-            ++depth;
+            ++if_depth;
         } else if (control_word_is(control_statements[i], "fi")) {
-            if (depth > 0) --depth;
+            if (if_depth > 0) --if_depth;
+        } else if (control_word_is(control_statements[i], "while") ||
+                   control_word_is(control_statements[i], "for")) {
+            ++loop_depth;
+        } else if (control_word_is(control_statements[i], "done")) {
+            if (loop_depth > 0) --loop_depth;
         }
     }
-    return depth == 0;
+    return if_depth == 0 && loop_depth == 0;
 }
 
 /*
- * Execute an if/elif/else/fi block. Statements are split at ';' and newlines,
- * normalized so keywords stand alone, then parsed recursively. This supports
- * nested if constructs and elif chains while keeping the existing pipeline,
+ * Execute an if/elif/else/fi or while/for block. Statements are split at ';'
+ * and newlines, normalized so keywords stand alone, then parsed recursively.
+ * This supports nested constructs while keeping the existing pipeline,
  * redirection, and &&/|| behavior for each command.
  */
 static void execute_control_block(char *text) {
@@ -4350,17 +4702,23 @@ static void execute_control_block(char *text) {
         if_error("if: too many statements\n");
         return;
     }
-    if (!control_word_is(control_statements[0], "if")) {
-        if_error("if: expected if\n");
-        return;
-    }
-
-    size_t index = execute_if_construct(control_statements, count, 0U, true);
-    /* Run any commands that followed the closing fi. */
+    size_t index = 0U;
     while (index < count) {
         if (control_word_is(control_statements[index], "if")) {
             index = execute_if_construct(control_statements, count, index,
                                          true);
+        } else if (control_word_is(control_statements[index], "while")) {
+            index = execute_while_construct(control_statements, count, index,
+                                            true);
+        } else if (control_word_is(control_statements[index], "for")) {
+            index = execute_for_construct(control_statements, count, index,
+                                          true);
+        } else if (control_word_is(control_statements[index], "done") ||
+                   control_word_is(control_statements[index], "fi") ||
+                   control_word_is(control_statements[index], "else") ||
+                   control_word_is(control_statements[index], "elif")) {
+            if_error("control: unexpected keyword\n");
+            return;
         } else {
             execute_line(control_statements[index]);
             ++index;
@@ -4381,8 +4739,27 @@ static void execute_control_block(char *text) {
  * most recent segment, so skipped segments leave the previous status intact.
  */
 static void execute_line(char *line) {
-    if (word_at_start(line, "if", NULL)) {
+    if (execute_line_depth >= MAX_EXECUTE_NESTING) {
+        if_error("control: nesting too deep\n");
+        return;
+    }
+    char *work = execute_line_buffers[execute_line_depth++];
+    size_t length = text_length(line);
+    if (length >= CONTROL_BUFFER_SIZE) {
+        --execute_line_depth;
+        if_error("control: line too long\n");
+        return;
+    }
+    for (size_t i = 0U; i <= length; ++i) {
+        work[i] = line[i];
+    }
+    line = work;
+
+    if (word_at_start(line, "if", NULL) ||
+        word_at_start(line, "while", NULL) ||
+        word_at_start(line, "for", NULL)) {
         execute_control_block(line);
+        --execute_line_depth;
         return;
     }
 
@@ -4432,6 +4809,7 @@ static void execute_line(char *line) {
         }
         segment = next;
     }
+    --execute_line_depth;
 }
 
 static bool read_shell_line(const char *prompt, char *buffer, size_t capacity,
@@ -4629,7 +5007,9 @@ static void run_shell(void) {
         if (length == 0U) continue;
         store_history(input_buffer);
 
-        if (word_at_start(input_buffer, "if", NULL) &&
+        if ((word_at_start(input_buffer, "if", NULL) ||
+             word_at_start(input_buffer, "while", NULL) ||
+             word_at_start(input_buffer, "for", NULL)) &&
             !control_block_complete(input_buffer)) {
             size_t used = length;
             bool complete = false;
@@ -4638,7 +5018,7 @@ static void run_shell(void) {
             }
             while (!complete) {
                 if (used + 2U >= sizeof(control_buffer)) {
-                    (void)write_text("if: block too long; input discarded.\n");
+                    (void)write_text("control: block too long; input discarded.\n");
                     command_status = 1;
                     break;
                 }
