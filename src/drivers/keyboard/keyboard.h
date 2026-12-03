@@ -13,5 +13,6 @@ bool keyboard_read_user_char(uint64_t user_buffer, uint64_t *saved_frame,
                             char *character_out);
 void keyboard_process_pending(void);
 void keyboard_wait_for_event(void);
+bool keyboard_take_user_respawn_request(void);
 
 #endif

@@ -162,6 +162,15 @@ void kclear(void) {
 static void halt(void) {
     for (;;) {
         keyboard_process_pending();
+        if (keyboard_take_user_respawn_request()) {
+            serial_write("BOOT: respawning userspace /init on tty2\n");
+            tty_switch(CLONK_VT_USER);
+            usermode_run_init();
+            serial_write("BOOT: userspace /init exited; returning to tty1\n");
+            tty_switch(CLONK_VT_KERNEL);
+            kprint("Clonk kernel shell on tty1. F1/F2 switch virtual consoles.\n", 0x00FFFF);
+            kprint("Clonk:> ", 0x00FFFF);
+        }
         keyboard_wait_for_event();
     }
 }

@@ -14,6 +14,7 @@ extern void kprint(const char *text, uint32_t fg_color);
 extern void kbackspace(void);
 
 static volatile bool user_mode_active;
+static volatile bool user_respawn_requested;
 static bool shift_pressed;
 static bool arrow_prefix;
 static char kernel_line[CLONK_VT_COUNT][TTY_LINE_LIMIT];
@@ -84,6 +85,12 @@ static void keyboard_serial_decimal(uint32_t value) {
        value /= 10U;
    } while (value != 0U);
    while (count != 0U) outb(0x3F8, (uint8_t)digits[--count]);
+}
+
+bool keyboard_take_user_respawn_request(void) {
+   if (!user_respawn_requested) return false;
+   user_respawn_requested = false;
+   return true;
 }
 
 void keyboard_init(void) {
@@ -204,6 +211,9 @@ void keyboard_handler(void) {
            /* Hand off to the kernel shell on the newly focused tty. */
            user_mode_active = false;
            (void)process_terminate_current(0);
+       } else if (!user_mode_active && target_tty == CLONK_VT_USER) {
+           /* Ask the kernel loop to relaunch the userspace shell. */
+           user_respawn_requested = true;
        }
        irq_restore(flags);
        return;
