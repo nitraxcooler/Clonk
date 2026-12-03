@@ -175,6 +175,11 @@ void keyboard_handler(void) {
            keyboard_serial_decimal(target_tty + 1U);
            keyboard_serial_write("\n");
        }
+       if (user_mode_active && target_tty != CLONK_VT_USER) {
+           /* Hand off to the kernel shell on the newly focused tty. */
+           user_mode_active = false;
+           (void)process_terminate_current(0);
+       }
        irq_restore(flags);
        return;
    }
