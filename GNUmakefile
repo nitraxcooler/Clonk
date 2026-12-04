@@ -227,6 +227,7 @@ $(KERNEL): $(OBJS) linker.lds
 $(ISO_CONFIG): iso_root/boot/boot.conf
 	mkdir -p $(dir $@)
 	cp $< $@
+	cp $< $(ISO_BOOT_DIR)/limine.conf
 	@touch $(ISO_STAGE_DIR)/boot/clonkfs-root.flag
 	@touch $(ISO_STAGE_DIR)/boot/fat32-root.flag
 
