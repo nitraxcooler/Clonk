@@ -6,6 +6,9 @@
 
 #include "boot/limine.h"
 #include "kernel/heap.h"
+
+extern uint8_t _binary_build_userspace_init_elf_start[];
+extern uint8_t _binary_build_userspace_init_elf_end[];
 #include "lib/mem.h"
 #include "arch/x86_64/io.h"
 
@@ -96,9 +99,55 @@ static int is_ahci_root_marker(const struct limine_file *file) {
     return 1;
 }
 
+static void register_ramdisk(const char *name, uint8_t *buf, uint64_t size) {
+    if (size == 0) return;
+    block_device *dev = kmalloc(sizeof(block_device));
+    struct ramdisk_data *rd = kmalloc(sizeof(struct ramdisk_data));
+    if (dev == NULL || rd == NULL) return;
+    rd->buffer = buf; rd->byte_size = size;
+    dev->name = name;
+    dev->sector_count = (size + BLOCKDEV_SECTOR_SIZE - 1) / BLOCKDEV_SECTOR_SIZE;
+    dev->sector_size = BLOCKDEV_SECTOR_SIZE;
+    dev->dev_data = rd; dev->read = ramdisk_read; dev->write = ramdisk_write;
+    dev->flush = NULL; dev->next = NULL;
+    blockdev_register(dev);
+    rd_write("RAMDISK: registered "); rd_write(name); rd_write("\n");
+}
+
+struct clonk_boot_info {
+    uint32_t magic;
+    uint32_t boot_mode;
+    uint64_t clonkfs_addr;
+    uint64_t clonkfs_size;
+};
+#define CLONK_BOOT_INFO_MAGIC 0x434C4E4BU
+#define CLONK_BOOT_INFO_PHYS  0x6000ULL
+
+static void ramdisk_register_module(const char *name, uint8_t *buf, uint64_t size) {
+    if (size == 0) return;
+    block_device *dev = kmalloc(sizeof(block_device));
+    struct ramdisk_data *rd = kmalloc(sizeof(struct ramdisk_data));
+    if (dev == NULL || rd == NULL) return;
+    rd->buffer = buf; rd->byte_size = size;
+    dev->name = name;
+    dev->sector_count = (size + BLOCKDEV_SECTOR_SIZE - 1) / BLOCKDEV_SECTOR_SIZE;
+    dev->sector_size = BLOCKDEV_SECTOR_SIZE;
+    dev->dev_data = rd; dev->read = ramdisk_read; dev->write = ramdisk_write;
+    dev->flush = NULL; dev->next = NULL;
+    blockdev_register(dev);
+    rd_write("RAMDISK: registered "); rd_write(name); rd_write("\n");
+}
+
 void ramdisk_init(void) {
     if (limine_module_request.response == NULL) {
-        rd_write("RAMDISK: no module response\n");
+        volatile struct clonk_boot_info *bi = (volatile struct clonk_boot_info *)(0xFFFF800000000000ULL + CLONK_BOOT_INFO_PHYS);
+        if (bi->magic == CLONK_BOOT_INFO_MAGIC && bi->clonkfs_size > 0) {
+            rd_write("RAMDISK: using boot info module\n");
+            uint8_t *buf = (uint8_t *)(0xFFFF800000000000ULL + bi->clonkfs_addr);
+            ramdisk_register_module("clonkfs-root", buf, bi->clonkfs_size);
+        } else {
+            rd_write("RAMDISK: no Limine modules, skipping\n");
+        }
         return;
     }
 

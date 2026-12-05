@@ -33,7 +33,7 @@ extern volatile struct limine_hhdm_request limine_hhdm_request;
 extern volatile struct limine_memmap_request limine_memmap_request;
 extern volatile struct limine_executable_address_request limine_executable_address_request;
 
-static uint64_t vmm_hhdm_offset = 0;
+static uint64_t vmm_hhdm_offset = 0xFFFF800000000000ULL;
 static uint64_t vmm_active_pml4 = 0;
 static uint64_t vmm_mapped_pages = 0;
 static uint64_t vmm_page_table_count = 0;
@@ -86,6 +86,42 @@ static uint64_t *vmm_get_or_create_table(uint64_t *parent_table, uint64_t index,
     uint64_t *table = (uint64_t *)vmm_phys_to_virt(physical_address);
     vmm_zero_memory((uint8_t *)table, VMM_PAGE_SIZE);
     parent_table[index] = physical_address | VMM_PAGE_PRESENT | VMM_PAGE_WRITABLE;
+    ++vmm_page_table_count;
+    *created_physical = physical_address;
+    return table;
+}
+
+static uint64_t *vmm_get_or_split_pd_table(uint64_t *pd, uint64_t index,
+                                           uint64_t *created_physical) {
+    *created_physical = 0;
+    uint64_t entry = pd[index];
+
+    if ((entry & VMM_PAGE_PRESENT) != 0U) {
+        if ((entry & VMM_PAGE_LARGE) == 0U) {
+            return (uint64_t *)vmm_phys_to_virt(entry & VMM_PAGE_ADDRESS_MASK);
+        }
+        /* Split 2MB large page into 4KB PT entries. */
+        uint64_t physical_address = pmm_alloc_page();
+        if (physical_address == 0U) return NULL;
+        uint64_t *pt = (uint64_t *)vmm_phys_to_virt(physical_address);
+        uint64_t base = entry & VMM_PAGE_ADDRESS_MASK;
+        uint64_t flags = (entry & 0xFFFULL) & ~(uint64_t)VMM_PAGE_LARGE;
+        /* preserve present/writable/user/nx etc, drop PS */
+        for (uint64_t i = 0; i < PAGE_TABLE_ENTRIES; ++i) {
+            pt[i] = (base + (i * VMM_PAGE_SIZE)) | flags;
+        }
+        pd[index] = physical_address | VMM_PAGE_PRESENT | VMM_PAGE_WRITABLE | (flags & VMM_PAGE_USER);
+        if ((flags & VMM_PAGE_WRITABLE) != 0U) pd[index] |= VMM_PAGE_WRITABLE;
+        ++vmm_page_table_count;
+        *created_physical = physical_address;
+        return pt;
+    }
+
+    uint64_t physical_address = pmm_alloc_page();
+    if (physical_address == 0U) return NULL;
+    uint64_t *table = (uint64_t *)vmm_phys_to_virt(physical_address);
+    vmm_zero_memory((uint8_t *)table, VMM_PAGE_SIZE);
+    pd[index] = physical_address | VMM_PAGE_PRESENT | VMM_PAGE_WRITABLE;
     ++vmm_page_table_count;
     *created_physical = physical_address;
     return table;
@@ -276,19 +312,25 @@ bool vm_map_page_in(uint64_t pml4_physical_address, uint64_t virtual_address,
         created_entries[created_count] = &pdpt[pdpt_index];
         created_pages[created_count++] = created_page;
     }
-    uint64_t *pt = vmm_get_or_create_table(pd, pd_index, &created_page);
+    bool split_large = false;
+    uint64_t *pt = vmm_get_or_split_pd_table(pd, pd_index, &created_page);
     if (pt == NULL) {
         vmm_rollback_tables(created_entries, created_pages, created_count);
         return false;
     }
     if (created_page != 0U) {
+        /* Detect split: freshly split PT has all 512 entries present. Fresh PT is zeroed. */
+        split_large = ((pt[0] & VMM_PAGE_PRESENT) != 0U);
         created_entries[created_count] = &pd[pd_index];
         created_pages[created_count++] = created_page;
     }
 
     if ((pt[pt_index] & VMM_PAGE_PRESENT) != 0U) {
-        vmm_rollback_tables(created_entries, created_pages, created_count);
-        return false;
+        if (!split_large) {
+            vmm_rollback_tables(created_entries, created_pages, created_count);
+            return false;
+        }
+        /* Replacing a page inside a just-split 2MB mapping. */
     }
 
     if (user) {
@@ -297,7 +339,9 @@ bool vm_map_page_in(uint64_t pml4_physical_address, uint64_t virtual_address,
         pd[pd_index] |= VMM_PAGE_USER | VMM_PAGE_WRITABLE;
     }
     pt[pt_index] = (physical_address & VMM_PAGE_ADDRESS_MASK) | flags | VMM_PAGE_PRESENT;
-    ++vmm_mapped_pages;
+    if (!split_large) {
+        ++vmm_mapped_pages;
+    }
     if (pml4_physical_address == vmm_active_pml4) {
         __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
     }
@@ -561,11 +605,11 @@ void vm_init(void) {
 
     vmm_serial_write("VMM: vm_init start\n");
 
-    if (limine_hhdm_request.response == NULL) {
-        kernel_panic("PAGE_TABLE_INIT_NO_HHDM");
+    if (limine_hhdm_request.response != NULL) {
+        vmm_hhdm_offset = limine_hhdm_request.response->offset;
+    } else {
+        vmm_hhdm_offset = 0xFFFF800000000000ULL;
     }
-
-    vmm_hhdm_offset = limine_hhdm_request.response->offset;
     vmm_serial_write("VMM: hhdm offset: "); vmm_serial_hex64(vmm_hhdm_offset);
 
     vmm_active_pml4 = vm_create_address_space();
@@ -636,7 +680,7 @@ void vm_self_test(void) {
         kernel_panic("PAGING_SELF_TEST_UNALIGNED");
     }
 
-    uint64_t virtual_address = 0xffffff8000000000ULL;
+    uint64_t virtual_address = 0xFFFFFFFFC0000000ULL;
     if (vm_is_mapped(virtual_address)) {
         kernel_panic("PAGING_SELF_TEST_VA_IN_USE");
     }
@@ -698,12 +742,13 @@ void vm_self_test(void) {
     uint64_t user_tables_before = vmm_page_table_count;
     uint64_t user_space = vm_create_address_space();
     uint64_t user_page = pmm_alloc_page();
-    if (user_space == 0U || user_page == 0U ||
-        !vm_map_page_in(user_space, 0x00400000ULL, user_page,
+    if (user_space == 0U) { kernel_panic("PAGING_SELF_TEST_USER_MAP_FAILED_NO_SPACE"); }
+    if (user_page == 0U) { (void)vm_destroy_address_space(user_space); kernel_panic("PAGING_SELF_TEST_USER_MAP_FAILED_NO_PAGE"); }
+    if (!vm_map_page_in(user_space, 0x00400000ULL, user_page,
                         VMM_PAGE_USER | VMM_PAGE_WRITABLE)) {
-        if (user_page != 0U) pmm_free_page(user_page);
+        pmm_free_page(user_page);
         (void)vm_destroy_address_space(user_space);
-        kernel_panic("PAGING_SELF_TEST_USER_MAP_FAILED");
+        kernel_panic("PAGING_SELF_TEST_USER_MAP_FAILED_MAP");
     }
     uint64_t *user_pml4 = (uint64_t *)vmm_phys_to_virt(user_space);
     uint64_t kernel_pml4_index = ((uint64_t)__kernel_start >> 39) & 0x1FFU;

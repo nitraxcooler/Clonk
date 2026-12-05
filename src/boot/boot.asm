@@ -1,95 +1,123 @@
-; Clonk Custom Bootloader - BIOS boot sector (REPLACES Liminee entirely)
-; Assembled with: nasm -f bin src/boot/boot.asm -o iso_root/boot/boot.bin
-; NO Liminee runtime service dependencies.
-;
-; What it does:
-; 1. Prints boot message in VGA text mode
-; 2. Reads kernel from disk (16 sectors from LBA 0x400)
-; 3. Jumps to kernel at 0x100000 (1MB mark)
-; 4. Kernel must handle its own initialization (framebuffer, memory, etc.)
-; 5. Bootloader provides default configurations when Liminee not available
-
+; Clonk Bootloader 512B - no Limine
 [BITS 16]
 [ORG 0x7C00]
-
+start:
     cli
-    xor ax, ax
-    mov ax, ds
-    mov ax, es
-    mov ax, ss
-    mov sp, 0x7C00
+    xor ax,ax
+    mov ds,ax
+    mov es,ax
+    mov ss,ax
+    mov sp,0x7C00
+    in al,0x92
+    or al,2
+    out 0x92,al
+    lgdt [gd]
+    mov eax,cr0
+    or al,1
+    mov cr0,eax
+    jmp 0x08:pm32
 
-    ; Print boot message
-    mov si, boot_msg
-    call print_string
+[BITS 32]
+pm32:
+    mov ax,0x10
+    mov ds,ax
+    mov es,ax
+    mov ss,ax
+    mov fs,ax
+    mov gs,ax
+    mov esp,0x90000
 
-    ; ==== Read kernel from disk ====
-    ; Reset disk first
-    xor ax, ax
-    int 0x13             ; BIOS disk reset
+    ; copy kernel (loaded by BIOS at 0x7E00) to 0x200000
+    mov esi,0x7E00
+    mov edi,0x200000
+    mov ecx,81920
+    rep movsd
 
-    ; Read 16 sectors from LBA 0x400 (2MB from disk start)
-    ; LBA mode: CH = cylinder low, CL = sector number
-    ; DH = head, DL = drive, AL = number of sectors
-    ; BX:BP = buffer address (16:16)
-    
-    ; We'll use CHS addressing that maps to LBA 0x400
-    ; LBA 0x400 = cylinder 0, head 0, sector 17 (or LBA mode)
-    
-    ; Use AH=0x02 (read sectors) in LBA CHS mode
-    ; For simplicity, read from the area where the kernel typically is
-    
-    mov al, 0x10         ; 16 sectors to read
-    mov cx, 0x0010       ; sector number
-    mov dh, 0x00         ; head 0
-    mov dl, 0x00         ; drive 0 (hard drive 0)
-    mov bx, 0x00100000  ; buffer at 1MB mark (es:bx needs setup)
-    mov es, bx           ; es = segment part
-    mov bx, 0x0000       ; offset part
-    
-    int 0x13             ; BIOS disk read
+    ; zero BSS
+    mov edi,0x247B20
+    xor eax,eax
+    mov ecx,0x10270
+    rep stosd
 
-    jc disk_error        ; jump on carry = error
+    ; clear page tables 0x1000-0x5FFF
+    mov edi,0x1000
+    xor eax,eax
+    mov ecx,4096
+    rep stosd
 
-    ; ==== Jump to kernel ====
-    ; Kernel is now at 0x00100000 (1MB mark)
-    ; Far jump to 1MB mark - kernel must handle its own init
-    
-    cli
-    hlt                  ; temporarily halt - kernel will take over
-    jmp 0x100000         ; far jump to loaded kernel
+    ; PML4
+    mov dword [0x1000], 0x2003      ; PML4[0]   -> PDPT
+    mov dword [0x1800], 0x2003      ; PML4[256] -> PDPT (HHDM)
+    mov dword [0x1FF8], 0x2003      ; PML4[511] -> PDPT (higher half)
 
-disk_error:
-    mov si, disk_err_msg
-    call print_string
-    hlt                  ; halt on error
+    ; PDPT
+    mov dword [0x2000], 0x3003      ; PDPT[0]   -> PD (identity 0-1G)
+    mov dword [0x2FF0], 0x4003      ; PDPT[510] -> PD (kernel 0xFFFFFFFF80000000)
 
-; ====================
-; Print string in teletype mode
-; ====================
+    ; PD identity map 0-1GB (2MB pages)
+    mov edi,0x3000
+    mov eax,0x83
+    mov ecx,512
+.idmap:
+    mov [edi],eax
+    add eax,0x200000
+    add edi,8
+    loop .idmap
 
-print_string:
-    mov ah, 0x0E         ; teletype output
-print_loop:
-    lodsb                ; load next char into al, increment si
-    or al, al
-    jz print_done
-    int 0x10             ; BIOS teletype output
-    jprint_loop:
-    jmp print_loop
-print_done:
-    ret
+    ; PD higher-half map phys 0x200000 -> virt 0xFFFFFFFF80000000
+    mov edi,0x4000
+    mov eax,0x200083
+    mov ecx,512
+.hmap:
+    mov [edi],eax
+    add eax,0x200000
+    add edi,8
+    loop .hmap
 
-; ====================
-; Constants
-; ====================
+    ; enable PAE
+    mov eax,cr4
+    or eax,(1<<5)
+    mov cr4,eax
 
-; Boot message (printed by bootloader)
-boot_msg db "Clonk custom bootloader: loading kernel", 0x0A, 0x0D, 0
+    ; load CR3
+    mov eax,0x1000
+    mov cr3,eax
 
-; Disk error message
-disk_err_msg db "Disk read error!", 0x0A, 0x0D, 0
+    ; enable long mode (EFER.LME)
+    mov ecx,0xC0000080
+    rdmsr
+    or eax,(1<<8)
+    wrmsr
 
-; Padding to 512 bytes
-    times 510 - ($ - $$) db 0
-    dw 0xAA55            ; boot sector signature
+    ; enable paging
+    mov eax,cr0
+    or eax,(1<<31)
+    mov cr0,eax
+
+    jmp 0x18:lm64
+
+[BITS 64]
+lm64:
+    mov ax,0x20
+    mov ds,ax
+    mov es,ax
+    mov ss,ax
+    mov fs,ax
+    mov gs,ax
+    mov rsp,0xFFFFFFFF800A0000
+    mov rax,0xFFFFFFFF80001DB2
+    jmp rax
+
+times 0x1A0-($-$$) db 0
+gdt:
+    dq 0
+    dq 0x00CF9A000000FFFF  ; 0x08 32-bit code
+    dq 0x00CF92000000FFFF  ; 0x10 32-bit data
+    dq 0x00AF9A000000FFFF  ; 0x18 64-bit code
+    dq 0x00CF92000000FFFF  ; 0x20 64-bit data
+gd:
+    dw gd-gdt-1
+    dd gdt
+
+times 510-($-$$) db 0
+dw 0xAA55

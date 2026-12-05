@@ -16,12 +16,6 @@ ISO_STAGE_DIR = $(BUILD_DIR)/iso_root
 ISO_BOOT_DIR = $(ISO_STAGE_DIR)/boot
 KERNEL = $(BUILD_DIR)/clonk.elf
 ISO = $(BUILD_DIR)/clonk.iso
-LIMINE_DIR = third_party/limine
-ifeq ($(OS),Windows_NT)
-LIMINE_TOOL = $(LIMINE_DIR)/limine.exe
-else
-LIMINE_TOOL = $(LIMINE_DIR)/limine
-endif
 
 ifneq ($(DISPLAY)$(WAYLAND_DISPLAY),)
 QEMU_DISPLAY ?= gtk
@@ -75,9 +69,11 @@ C_SOURCES = \
 
 ASM_SOURCES = src/arch/x86_64/isr.s src/arch/x86_64/usermode.s
 
+EMBED_OBJS = $(OBJ_DIR)/init_embed.o
 OBJS = $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(C_SOURCES)) \
-       $(patsubst src/%.s,$(OBJ_DIR)/%.o,$(ASM_SOURCES))
-DEPS = $(OBJS:.o=.d)
+       $(patsubst src/%.s,$(OBJ_DIR)/%.o,$(ASM_SOURCES)) \
+       $(EMBED_OBJS)
+DEPS = $(filter-out $(EMBED_OBJS),$(OBJS:.o=.d))
 
 ISO_CONFIG = $(ISO_BOOT_DIR)/boot.conf
 ISO_KERNEL = $(ISO_BOOT_DIR)/clonk.elf
@@ -108,21 +104,8 @@ FATIMG_PROGRAM_FILES = $(USER_EXEC_HELLO) $(USER_EXEC_EXIT) \
                        $(USER_SCHED_A) $(USER_SCHED_B) $(USER_SCHED_FAULT) \
                        $(USER_INPUT_TEST) $(USER_CWD_TEST) $(USER_ARGV_TEST) \
                        $(USER_IDLE_TEST) src/userspace/sched-invalid.img
-AHCI_TEST_IMAGE = $(BUILD_DIR)/ahci-test.img
-AHCI_TEST_SECTORS = 131072
-AHCI_ISO = $(BUILD_DIR)/clonk-ahci.iso
-AHCI_ISO_STAGE_DIR = $(BUILD_DIR)/ahci_iso_root
-AHCI_ISO_CONFIG = $(AHCI_ISO_STAGE_DIR)/boot/limine.conf
-CLONKFS_AHCI_ISO = $(BUILD_DIR)/clonkfs-ahci.iso
-CLONKFS_AHCI_STAGE_DIR = $(BUILD_DIR)/clonkfs_ahci_iso_root
-CLONKFS_AHCI_CONFIG = $(CLONKFS_AHCI_STAGE_DIR)/boot/limine.conf
-CLONKFS_AHCI_FLAG = iso_root/boot/clonkfs-ahci-root.flag
-ISO_LIMINE_FILES = \
-    $(ISO_BOOT_DIR)/limine-bios-cd.bin \
-    $(ISO_BOOT_DIR)/limine-bios.sys \
-    $(ISO_BOOT_DIR)/limine-uefi-cd.bin
 
-.PHONY: all run run-ahci clean clonkfs-image run-clonkfs run-clonkfs-ahci
+.PHONY: all run clean clonkfs-image run-clonkfs
 
 all: $(ISO)
 
@@ -220,6 +203,10 @@ $(USER_SCHED_FAULT): $(BUILD_DIR)/userspace/sched-fault.o src/userspace/linker.l
 	mkdir -p $(dir $@)
 	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
 
+$(OBJ_DIR)/init_embed.o: $(USER_INIT)
+	@mkdir -p $(dir $@)
+	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 $< $@
+
 $(KERNEL): $(OBJS) linker.lds
 	mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
@@ -227,7 +214,6 @@ $(KERNEL): $(OBJS) linker.lds
 $(ISO_CONFIG): iso_root/boot/boot.conf
 	mkdir -p $(dir $@)
 	cp $< $@
-	cp $< $(ISO_BOOT_DIR)/limine.conf
 	@touch $(ISO_STAGE_DIR)/boot/clonkfs-root.flag
 	@touch $(ISO_STAGE_DIR)/boot/fat32-root.flag
 
@@ -241,9 +227,12 @@ $(FATIMG): $(FATIMG_SRC) $(FATIMG_PROGRAM_FILES)
 
 $(CLONKFS_IMG): $(CLONKFS_IMG_SRC)
 	@mkdir -p $(BUILD_DIR)
-	$(PYTHON) $(CLONKFS_IMG_SRC) --output $@
+	$(PYTHON) $(CLONKFS_IMG_SRC) --output $@ --sectors 1024
 
 clonkfs-image: $(CLONKFS_IMG)
+
+run: $(ISO)
+	qemu-system-x86_64 -cdrom $(ISO) -display $(QEMU_DISPLAY) -serial $(QEMU_SERIAL) -monitor $(QEMU_MONITOR) -no-reboot
 
 run-clonkfs: $(CLONKFS_IMG)
 	qemu-system-x86_64 -drive file=$(CLONKFS_IMG),format=raw,if=virtio -display $(QEMU_DISPLAY) -serial $(QEMU_SERIAL) -monitor $(QEMU_MONITOR) -no-reboot
@@ -251,15 +240,6 @@ run-clonkfs: $(CLONKFS_IMG)
 $(ISO_CLONKFS_ROOT): $(CLONKFS_IMG)
 	@mkdir -p $(dir $@)
 	cp $< $@
-
-$(AHCI_TEST_IMAGE): $(FATIMG_SRC) $(FATIMG_PROGRAM_FILES)
-	@mkdir -p $(BUILD_DIR)
-	@if [ ! -f "$@" ]; then \
-	    $(PYTHON) $(FATIMG_SRC) --output "$@" --sectors $(AHCI_TEST_SECTORS) \
-	        --ahci-test $(FATIMG_PROGRAMS); \
-	else \
-	    echo "Preserving existing AHCI test disk: $@"; \
-	fi
 
 $(ISO_FATIMG): $(FATIMG)
 	@mkdir -p $(dir $@)
@@ -269,79 +249,26 @@ $(ISO_INIT): $(USER_INIT)
 	mkdir -p $(dir $@)
 	cp $< $@
 
-$(ISO_BOOT_DIR)/limine-bios-cd.bin: $(LIMINE_DIR)/limine-bios-cd.bin
-	mkdir -p $(dir $@)
-	cp $< $@
-
-$(ISO_BOOT_DIR)/limine-bios.sys: $(LIMINE_DIR)/limine-bios.sys
-	mkdir -p $(dir $@)
-	cp $< $@
-
-$(ISO_BOOT_DIR)/limine-uefi-cd.bin: $(LIMINE_DIR)/limine-uefi-cd.bin
-	mkdir -p $(dir $@)
-	cp $< $@
-
-$(LIMINE_TOOL):
-	$(MAKE) -C $(LIMINE_DIR)
-
-$(ISO): $(ISO_KERNEL) $(ISO_CONFIG) $(ISO_FATIMG) $(ISO_CLONKFS_ROOT) $(ISO_INIT) \
-        $(ISO_LIMINE_FILES) $(LIMINE_TOOL)
+$(ISO): $(ISO_KERNEL) $(ISO_CONFIG) $(ISO_FATIMG) $(ISO_CLONKFS_ROOT) $(ISO_INIT)
 	mkdir -p $(dir $@)
 	cp $(CLONKFS_IMG) $(ISO_BOOT_DIR)/clonkfs.img
 	cp $(CLONKFS_IMG) $(ISO_BOOT_DIR)/clonkfs-root.img
 	: > $(ISO_BOOT_DIR)/clonkfs-root.flag
 	: > $(ISO_BOOT_DIR)/fat32-root.flag
-	xorriso -as mkisofs -b boot/limine-bios-cd.bin \
-	    -no-emul-boot -boot-load-size 4 -boot-info-table \
-	    --efi-boot boot/limine-uefi-cd.bin \
-	    -efi-boot-part --efi-boot-image --protective-msdos-label \
+	objcopy -O binary $(KERNEL) $(BUILD_DIR)/clonk.bin
+	/tmp/nasm-profile/bin/nasm -f bin src/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin 2>/dev/null || nasm -f bin src/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin
+	python3 tools/patch_boot_asm.py $(KERNEL) src/boot/stage2.asm $(BUILD_DIR)/stage2.patched.asm
+	/tmp/nasm-profile/bin/nasm -f bin $(BUILD_DIR)/stage2.patched.asm -o $(BUILD_DIR)/stage2.bin 2>/dev/null || nasm -f bin $(BUILD_DIR)/stage2.patched.asm -o $(BUILD_DIR)/stage2.bin
+	dd if=/dev/zero bs=512 count=1680 status=none > $(BUILD_DIR)/boot.img
+	dd if=$(BUILD_DIR)/stage1.bin of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 count=1 seek=0 status=none
+	dd if=$(BUILD_DIR)/stage2.bin of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 seek=1 status=none
+	dd if=$(BUILD_DIR)/clonk.bin  of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 seek=17 status=none
+	dd if=$(CLONKFS_IMG)          of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 seek=656 status=none
+	cp $(BUILD_DIR)/boot.img $(ISO_BOOT_DIR)/boot.img
+	xorriso -as mkisofs -b boot/boot.img \
+	    -no-emul-boot -boot-load-size 1680  \
 	    $(ISO_STAGE_DIR) -o $@
-	$(LIMINE_TOOL) bios-install $@
 
-$(AHCI_ISO_CONFIG): $(ISO) iso_root/boot/limine-ahci.conf iso_root/boot/ahci-root.flag
-	mkdir -p $(AHCI_ISO_STAGE_DIR)/boot
-	cp -r $(ISO_STAGE_DIR)/. $(AHCI_ISO_STAGE_DIR)/
-	cp iso_root/boot/limine-ahci.conf $@
-	cp iso_root/boot/ahci-root.flag $(AHCI_ISO_STAGE_DIR)/boot/ahci-root.flag
-
-$(AHCI_ISO): $(AHCI_ISO_CONFIG) $(LIMINE_TOOL)
-	mkdir -p $(dir $@)
-	xorriso -as mkisofs -b boot/limine-bios-cd.bin \
-	    -no-emul-boot -boot-load-size 4 -boot-info-table \
-	    --efi-boot boot/limine-uefi-cd.bin \
-	    -efi-boot-part --efi-boot-image --protective-msdos-label \
-	    $(AHCI_ISO_STAGE_DIR) -o $@
-	$(LIMINE_TOOL) bios-install $@
-
-run: $(ISO)
-	qemu-system-x86_64 -cdrom $(ISO) -display $(QEMU_DISPLAY) -serial $(QEMU_SERIAL) -monitor $(QEMU_MONITOR) -no-reboot
-
-run-ahci: $(AHCI_ISO) $(AHCI_TEST_IMAGE)
-	qemu-system-x86_64 -machine pc -cdrom $(AHCI_ISO) -boot order=d -display $(QEMU_DISPLAY) -serial $(QEMU_SERIAL) -monitor $(QEMU_MONITOR) -no-reboot \
-	    -drive file=$(AHCI_TEST_IMAGE),format=raw,if=none,id=ahci-test-disk,cache=writeback \
-	    -device ich9-ahci,id=ahci-test-controller \
-	    -device ide-hd,drive=ahci-test-disk,bus=ahci-test-controller.0
-
-$(CLONKFS_AHCI_CONFIG): $(ISO) iso_root/boot/limine-clonkfs-ahci.conf $(CLONKFS_AHCI_FLAG)
-	mkdir -p $(CLONKFS_AHCI_STAGE_DIR)/boot
-	cp -r $(ISO_STAGE_DIR)/. $(CLONKFS_AHCI_STAGE_DIR)/
-	cp iso_root/boot/limine-clonkfs-ahci.conf $@
-	cp $(CLONKFS_AHCI_FLAG) $(CLONKFS_AHCI_STAGE_DIR)/boot/clonkfs-ahci-root.flag
-
-$(CLONKFS_AHCI_ISO): $(CLONKFS_AHCI_CONFIG) $(LIMINE_TOOL)
-	mkdir -p $(dir $@)
-	xorriso -as mkisofs -b boot/limine-bios-cd.bin \
-	    -no-emul-boot -boot-load-size 4 -boot-info-table \
-	    --efi-boot boot/limine-uefi-cd.bin \
-	    -efi-boot-part --efi-boot-image --protective-msdos-label \
-	    $(CLONKFS_AHCI_STAGE_DIR) -o $@
-	$(LIMINE_TOOL) bios-install $@
-
-run-clonkfs-ahci: $(CLONKFS_AHCI_ISO) $(CLONKFS_IMG)
-	qemu-system-x86_64 -machine pc -cdrom $(CLONKFS_AHCI_ISO) -boot order=d -display $(QEMU_DISPLAY) -serial $(QEMU_SERIAL) -monitor $(QEMU_MONITOR) -no-reboot \
-	    -drive file=$(CLONKFS_IMG),format=raw,if=none,id=clonkfs-disk,cache=writeback \
-	    -device ich9-ahci,id=clonkfs-ahci-controller \
-	    -device ide-hd,drive=clonkfs-disk,bus=clonkfs-ahci-controller.0
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -226,6 +226,14 @@ static bool module_is_clonkfs_image(const struct limine_file *module) {
     return false;
 }
 
+static uint32_t boot_get_mode(void) {
+    if (limine_module_request.response != NULL) return 0;
+    struct { uint32_t magic; uint32_t boot_mode; uint64_t addr; uint64_t size; } *bi =
+        (void *)(uintptr_t)(0xFFFF800000000000ULL + 0x6000ULL);
+    if (bi->magic == 0x434C4E4BU) return bi->boot_mode;
+    return 0;
+}
+
 static bool boot_requests_clonkfs_root(void) {
     bool saw_clonkfs_root = false;
     bool saw_fat32_root = false;
@@ -245,6 +253,11 @@ static bool boot_requests_clonkfs_root(void) {
                 saw_fat32_root = true;
             }
         }
+    } else {
+        /* Non-Limine custom boot: boot info at phys 0x6000 */
+        struct { uint32_t magic; uint32_t boot_mode; uint64_t addr; uint64_t size; } *bi =
+            (void *)(uintptr_t)(0xFFFF800000000000ULL + 0x6000ULL);
+        if (bi->magic == 0x434C4E4BU && bi->size > 0 && bi->boot_mode == 0) return true;
     }
     if (saw_clonkfs_root && !saw_fat32_root) return true;
     if (saw_fat32_root && !saw_clonkfs_root) return false;
@@ -499,6 +512,11 @@ static bool initialize_storage(bool ahci_root, bool ahci_clonkfs) {
         kprint("No boot disk module found.\n", 0xFF0000);
         return false;
     }
+    if (boot_get_mode() == 1) {
+        serial_write("BOOT: recovery mode selected; skipping root mount\n");
+        kprint("Recovery mode: root not mounted.\n", 0xFFFF00);
+        return true;
+    }
     if (boot_requests_clonkfs_root()) {
         if (!mount_clonkfs_root(dev)) {
             serial_write("STORAGE: default ClonkFS root mount failed\n");
@@ -521,10 +539,40 @@ void _start(void) {
 
     serial_write("BOOT: _start\n");
 
-    if (LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision) == false) halt();
-    if (framebuffer_request.response == NULL || framebuffer_request.response->framebuffer_count < 1) halt();
-
-    struct limine_framebuffer *framebuffer = framebuffer_request.response->framebuffers[0];
+    /* Limine-independent boot: provide defaults if Limine not present */
+    struct limine_framebuffer fallback_fb;
+    struct limine_framebuffer *framebuffer;
+    if (framebuffer_request.response != NULL && framebuffer_request.response->framebuffer_count >= 1) {
+        framebuffer = framebuffer_request.response->framebuffers[0];
+    } else {
+        fallback_fb.address = (void *)(0xFFFF800000000000ULL + 0xB8000ULL);
+        fallback_fb.width = 80;
+        fallback_fb.height = 25;
+        fallback_fb.pitch = 160;
+        fallback_fb.bpp = 16;
+        fallback_fb.memory_model = 0;
+        fallback_fb.red_mask_size = 0; fallback_fb.red_mask_shift = 0;
+        fallback_fb.green_mask_size = 0; fallback_fb.green_mask_shift = 0;
+        fallback_fb.blue_mask_size = 0; fallback_fb.blue_mask_shift = 0;
+        fallback_fb.edid_size = 0; fallback_fb.edid = NULL;
+        fallback_fb.mode_count = 0; fallback_fb.modes = NULL;
+        /* custom bootloader may provide VBE framebuffer via boot info */
+        struct { uint32_t magic; uint32_t boot_mode; uint64_t mod; uint64_t mod_size;
+                 uint64_t fb_addr; uint32_t fb_w; uint32_t fb_h; uint32_t fb_pitch; uint32_t fb_bpp; } *bi =
+            (void *)(uintptr_t)(0xFFFF800000000000ULL + 0x6000ULL);
+        if (bi->magic == 0x434C4E4BU && bi->fb_addr != 0 && bi->fb_w != 0 && bi->fb_h != 0) {
+            fallback_fb.address = (void *)(uintptr_t)(0xFFFF800000000000ULL + bi->fb_addr);
+            fallback_fb.width = bi->fb_w;
+            fallback_fb.height = bi->fb_h;
+            fallback_fb.pitch = bi->fb_pitch;
+            fallback_fb.bpp = (uint16_t)bi->fb_bpp;
+            fallback_fb.memory_model = 1;
+            fallback_fb.red_mask_size = 8; fallback_fb.red_mask_shift = 16;
+            fallback_fb.green_mask_size = 8; fallback_fb.green_mask_shift = 8;
+            fallback_fb.blue_mask_size = 8; fallback_fb.blue_mask_shift = 0;
+        }
+        framebuffer = &fallback_fb;
+    }
     vt_init(framebuffer);
     tty_init();
 
@@ -545,6 +593,16 @@ void _start(void) {
     pmm_init();
     serial_write("BOOT: initializing VMM\n");
     vm_init();
+    /* map VBE framebuffer if outside identity-mapped range */
+    if (framebuffer != NULL && framebuffer->address != NULL) {
+        uint64_t fb_phys = (uint64_t)framebuffer->address - 0xFFFF800000000000ULL;
+        uint64_t fb_bytes = (uint64_t)framebuffer->pitch * (uint64_t)framebuffer->height;
+        for (uint64_t off = 0; off < fb_bytes + 0xFFFULL; off += 0x1000ULL) {
+            uint64_t p = (fb_phys + off) & ~0xFFFULL;
+            uint64_t v = 0xFFFF800000000000ULL + p;
+            if (!vm_is_mapped(v)) vm_map_page(v, p, VMM_PAGE_PRESENT | VMM_PAGE_WRITABLE);
+        }
+    }
     serial_write("BOOT: vm_init returned\n");
     kprint("PMM initialized\n", 0x00FF00);
     kprint("Paging initialized\n", 0x00FF00);

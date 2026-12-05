@@ -1,5 +1,8 @@
 #include "kernel/usermode.h"
 
+extern uint8_t _binary_build_userspace_init_elf_start[];
+extern uint8_t _binary_build_userspace_init_elf_end[];
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -274,16 +277,18 @@ void process_return_to_kernel(void) {
 }
 
 void usermode_run_init(void) {
+    const void *init_addr = NULL;
+    size_t init_size = 0;
     struct limine_file *module = find_init_module();
-    if (module == NULL || module->address == NULL || module->size == 0U) {
-        kernel_panic("INIT_MODULE_MISSING");
+    if (module != NULL && module->address != NULL && module->size > 0U) {
+        init_addr = module->address; init_size = (size_t)module->size;
+    } else {
+        init_addr = _binary_build_userspace_init_elf_start;
+        init_size = (size_t)(_binary_build_userspace_init_elf_end - _binary_build_userspace_init_elf_start);
     }
-
-    uint64_t entry_point = 0U;
-    uint64_t stack_pointer = 0U;
-    uint64_t address_space = 0U;
-    if (!elf_load_user(module->address, (size_t)module->size, &address_space,
-                       &entry_point, &stack_pointer)) {
+    if (init_addr == NULL || init_size == 0U) kernel_panic("INIT_MODULE_MISSING");
+    uint64_t entry_point = 0U, stack_pointer = 0U, address_space = 0U;
+    if (!elf_load_user(init_addr, init_size, &address_space, &entry_point, &stack_pointer)) {
         kernel_panic("INIT_ELF_INVALID");
     }
     if (!process_manager_start_init(address_space)) {

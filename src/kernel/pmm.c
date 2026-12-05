@@ -40,6 +40,12 @@ static uint64_t virt_to_phys(uint64_t virtual_address) {
     if (limine_hhdm_request.response != NULL) {
         return virtual_address - limine_hhdm_request.response->offset;
     }
+    if (virtual_address >= 0xFFFFFFFF80000000ULL) {
+        return (virtual_address - 0xFFFFFFFF80000000ULL) + 0x200000ULL;
+    }
+    if (virtual_address >= 0xFFFF800000000000ULL) {
+        return virtual_address - 0xFFFF800000000000ULL;
+    }
     return virtual_address;
 }
 
@@ -112,12 +118,22 @@ static void pmm_mark_region_used(uint64_t base, uint64_t length) {
 }
 
 static uint64_t pmm_find_bitmap_location(uint64_t kernel_start_phys, uint64_t kernel_end_phys) {
-    if (limine_memmap_request.response == NULL) {
-        kernel_panic("PMM memory map unavailable");
+    static struct limine_memmap_entry def_entries[2];
+    static struct limine_memmap_entry *def_ptrs[2];
+    static int def_init = 0;
+    struct limine_memmap_entry **entries;
+    uint64_t entry_count;
+    if (limine_memmap_request.response != NULL) {
+        entries = limine_memmap_request.response->entries;
+        entry_count = limine_memmap_request.response->entry_count;
+    } else {
+        if (!def_init) {
+            def_entries[0].base = 0x100000; def_entries[0].length = 0x1FF00000; def_entries[0].type = LIMINE_MEMMAP_USABLE;
+            def_entries[1].base = 0; def_entries[1].length = 0; def_entries[1].type = 0;
+            def_ptrs[0]=&def_entries[0]; def_ptrs[1]=&def_entries[1]; def_init=1;
+        }
+        entries = def_ptrs; entry_count = 1;
     }
-
-    struct limine_memmap_entry **entries = limine_memmap_request.response->entries;
-    uint64_t entry_count = limine_memmap_request.response->entry_count;
 
     for (uint64_t i = 0; i < entry_count; ++i) {
         struct limine_memmap_entry *entry = entries[i];
@@ -157,13 +173,7 @@ void pmm_init(void) {
         return;
     }
 
-    if (limine_memmap_request.response == NULL) {
-        kernel_panic("PMM memory map response missing");
-    }
-
-    if (limine_hhdm_request.response == NULL) {
-        kernel_panic("PMM HHDM response missing");
-    }
+    /* Limine-independent: defaults used if responses missing */
 
     uint64_t kernel_start_phys = pmm_get_kernel_phys_base();
     uint64_t kernel_end_phys = kernel_start_phys + ((uint64_t)__kernel_end - (uint64_t)__kernel_start);
@@ -173,8 +183,22 @@ void pmm_init(void) {
         kernel_length = PAGE_SIZE;
     }
 
-    struct limine_memmap_entry **entries = limine_memmap_request.response->entries;
-    uint64_t entry_count = limine_memmap_request.response->entry_count;
+    static struct limine_memmap_entry pmm_def_entries[2];
+    static struct limine_memmap_entry *pmm_def_ptrs[2];
+    struct limine_memmap_entry **entries;
+    uint64_t entry_count;
+    if (limine_memmap_request.response != NULL) {
+        entries = limine_memmap_request.response->entries;
+        entry_count = limine_memmap_request.response->entry_count;
+    } else {
+        pmm_def_entries[0].base = 0x100000;
+        pmm_def_entries[0].length = 0x1FF00000;
+        pmm_def_entries[0].type = LIMINE_MEMMAP_USABLE;
+        pmm_def_ptrs[0] = &pmm_def_entries[0];
+        pmm_def_ptrs[1] = NULL;
+        entries = pmm_def_ptrs;
+        entry_count = 1;
+    }
 
     uint64_t total_physical = 0;
     uint64_t usable_memory = 0;
@@ -204,7 +228,8 @@ void pmm_init(void) {
 
     uint64_t bitmap_base = pmm_find_bitmap_location(kernel_start_phys, kernel_end_phys);
     uint64_t bitmap_size_bytes = pmm_bitmap_pages * PAGE_SIZE;
-    pmm_bitmap = (uint8_t *)(bitmap_base + limine_hhdm_request.response->offset);
+    uint64_t hhdm_off = (limine_hhdm_request.response != NULL) ? limine_hhdm_request.response->offset : 0xFFFF800000000000ULL;
+    pmm_bitmap = (uint8_t *)(bitmap_base + hhdm_off);
 
     pmm_free_pages = 0;
     pmm_used_pages = 0;
@@ -226,6 +251,8 @@ void pmm_init(void) {
     pmm_mark_region_used(0, PAGE_SIZE);
     pmm_mark_region_used(kernel_start_phys, kernel_length);
     pmm_mark_region_used(bitmap_base, bitmap_size_bytes);
+    /* Reserve kernel stack (64KB at phys 0x290000, used by bootloader) */
+    pmm_mark_region_used(0x290000ULL, 0x10000ULL);
 
     for (uint64_t index = 0; index < pmm_total_pages; ++index) {
         if (pmm_get_bit(index)) {
