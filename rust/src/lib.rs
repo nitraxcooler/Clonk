@@ -34,4 +34,5 @@ pub mod pmm;
 pub mod string;
 pub mod time;
 pub mod tty;
+pub mod vmm;
 pub mod vt;
