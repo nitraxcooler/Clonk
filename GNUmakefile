@@ -10,6 +10,16 @@ LD = ld
 endif
 PYTHON ?= python3
 
+# Rust freestanding toolchain (see tools/setup-rust-toolchain.sh).
+RUSTC ?= $(CURDIR)/.toolchain/bin/rustc
+RUST_TARGET = x86_64-unknown-none
+RUST_LIB = $(BUILD_DIR)/rust/libclonk_rust.a
+RUST_SOURCES = $(shell find rust/src -name '*.rs' 2>/dev/null)
+RUSTFLAGS = --target $(RUST_TARGET) --crate-type staticlib --edition 2021 \
+            -C panic=abort -C opt-level=2 -C code-model=large \
+            -C relocation-model=static -C target-feature=-sse,-sse2 \
+            -C debuginfo=0
+
 BUILD_DIR = build
 OBJ_DIR = $(BUILD_DIR)/obj
 ISO_STAGE_DIR = $(BUILD_DIR)/iso_root
@@ -51,7 +61,6 @@ C_SOURCES = \
     src/kernel/userfs.c \
     src/kernel/usercopy.c \
     src/kernel/heap.c \
-    src/kernel/panic.c \
     src/kernel/blockdev.c \
     src/fs/vfs.c \
     src/fs/fat32.c \
@@ -63,8 +72,6 @@ C_SOURCES = \
     src/drivers/storage/ramdisk.c \
     src/drivers/storage/ahci.c \
     src/drivers/pci/pci.c \
-    src/lib/string.c \
-    src/lib/mem.c \
     src/shell/shell.c
 
 ASM_SOURCES = src/arch/x86_64/isr.s src/arch/x86_64/usermode.s
@@ -118,6 +125,19 @@ $(OBJ_DIR)/%.o: src/%.c
 $(OBJ_DIR)/%.o: src/%.s
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(RUST_LIB): $(RUST_SOURCES)
+	@if [ ! -x "$(RUSTC)" ]; then \
+	    echo "error: Rust toolchain not found at $(RUSTC)" >&2; \
+	    echo "       run tools/setup-rust-toolchain.sh first" >&2; \
+	    exit 1; \
+	fi
+	mkdir -p $(dir $@)
+	$(RUSTC) $(RUSTFLAGS) -o $@ rust/src/lib.rs
+
+.PHONY: rust-toolchain
+rust-toolchain:
+	tools/setup-rust-toolchain.sh
 
 $(BUILD_DIR)/userspace/init.o: src/userspace/init.c src/abi/syscall.h
 	mkdir -p $(dir $@)
@@ -207,9 +227,9 @@ $(OBJ_DIR)/init_embed.o: $(USER_INIT)
 	@mkdir -p $(dir $@)
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 $< $@
 
-$(KERNEL): $(OBJS) linker.lds
+$(KERNEL): $(OBJS) $(RUST_LIB) linker.lds
 	mkdir -p $(dir $@)
-	$(LD) $(LDFLAGS) $(OBJS) -o $@
+	$(LD) $(LDFLAGS) $(OBJS) $(RUST_LIB) -o $@
 
 $(ISO_CONFIG): iso_root/boot/boot.conf
 	mkdir -p $(dir $@)

@@ -1,4 +1,6 @@
 /build/
+/.toolchain/
+/.toolchain-cache/
 
 # Legacy outputs from the pre-build-directory Makefile.
 /obj_*.o
