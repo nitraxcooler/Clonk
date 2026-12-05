@@ -51,7 +51,6 @@ LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T linker.lds
 
 C_SOURCES = \
     src/kernel/main.c \
-    src/kernel/pmm.c \
     src/kernel/vmm.c \
     src/kernel/elf.c \
     src/kernel/process.c \

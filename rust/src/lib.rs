@@ -30,6 +30,7 @@ pub mod idt;
 pub mod kpanic;
 pub mod keyboard;
 pub mod mem;
+pub mod pmm;
 pub mod string;
 pub mod time;
 pub mod tty;
