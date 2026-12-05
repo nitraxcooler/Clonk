@@ -6,9 +6,9 @@ import os
 import struct
 
 SECTOR = 512
-# Must match sizeof(clonkfs_inode) in src/fs/clonkfs.h.
+# Must match sizeof(clonkfs_inode) in c/fs/clonkfs.h.
 INODE_SIZE = 100
-# Must match sizeof(clonkfs_dir_entry) in src/fs/clonkfs.h.
+# Must match sizeof(clonkfs_dir_entry) in c/fs/clonkfs.h.
 DIR_ENTRY_SIZE = 40
 NAME_MAX = 31
 

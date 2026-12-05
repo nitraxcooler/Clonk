@@ -38,10 +38,10 @@ QEMU_MONITOR ?= none
 CFLAGS = -Wall -Wextra -std=gnu11 -ffreestanding -fno-stack-protector \
          -fno-pie -fno-PIC -m64 -march=x86-64 -mno-red-zone -mcmodel=large \
          -mno-mmx -mno-sse -mno-sse2 -mno-80387 -msoft-float \
-         -ffunction-sections -fdata-sections -I src
+         -ffunction-sections -fdata-sections -I c
 USER_CFLAGS = -Wall -Wextra -std=gnu11 -ffreestanding -fno-stack-protector \
               -fno-pie -m64 -march=x86-64 -mno-red-zone -mcmodel=small \
-              -mno-mmx -mno-sse -mno-sse2 -mno-80387 -msoft-float -I src
+              -mno-mmx -mno-sse -mno-sse2 -mno-80387 -msoft-float -I c
 
 ifneq ($(findstring clang,$(CC)),)
 CFLAGS += --target=$(TARGET_TRIPLE)
@@ -50,22 +50,22 @@ endif
 LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T linker.lds
 
 C_SOURCES = \
-    src/kernel/main.c \
-    src/kernel/blockdev.c \
-    src/fs/vfs.c \
-    src/fs/fat32.c \
-    src/fs/clonkfs.c \
-    src/graphics/font.c \
-    src/drivers/storage/ramdisk.c \
-    src/drivers/storage/ahci.c \
-    src/drivers/pci/pci.c \
-    src/shell/shell.c
+    c/kernel/main.c \
+    c/kernel/blockdev.c \
+    c/fs/vfs.c \
+    c/fs/fat32.c \
+    c/fs/clonkfs.c \
+    c/graphics/font.c \
+    c/drivers/storage/ramdisk.c \
+    c/drivers/storage/ahci.c \
+    c/drivers/pci/pci.c \
+    c/shell/shell.c
 
-ASM_SOURCES = src/arch/x86_64/isr.s src/arch/x86_64/usermode.s
+ASM_SOURCES = c/arch/x86_64/isr.s c/arch/x86_64/usermode.s
 
 EMBED_OBJS = $(OBJ_DIR)/init_embed.o
-OBJS = $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(C_SOURCES)) \
-       $(patsubst src/%.s,$(OBJ_DIR)/%.o,$(ASM_SOURCES)) \
+OBJS = $(patsubst c/%.c,$(OBJ_DIR)/%.o,$(C_SOURCES)) \
+       $(patsubst c/%.s,$(OBJ_DIR)/%.o,$(ASM_SOURCES)) \
        $(EMBED_OBJS)
 DEPS = $(filter-out $(EMBED_OBJS),$(OBJS:.o=.d))
 
@@ -93,11 +93,11 @@ FATIMG_PROGRAMS = --hello-elf $(USER_EXEC_HELLO) --exit-elf $(USER_EXEC_EXIT) \
                   --fault-elf $(USER_SCHED_FAULT) --input-test-elf $(USER_INPUT_TEST) \
                   --cwd-elf $(USER_CWD_TEST) --argv-elf $(USER_ARGV_TEST) \
                   --idle-elf $(USER_IDLE_TEST) \
-                  --bad-elf src/userspace/sched-invalid.img
+                  --bad-elf c/userspace/sched-invalid.img
 FATIMG_PROGRAM_FILES = $(USER_EXEC_HELLO) $(USER_EXEC_EXIT) \
                        $(USER_SCHED_A) $(USER_SCHED_B) $(USER_SCHED_FAULT) \
                        $(USER_INPUT_TEST) $(USER_CWD_TEST) $(USER_ARGV_TEST) \
-                       $(USER_IDLE_TEST) src/userspace/sched-invalid.img
+                       $(USER_IDLE_TEST) c/userspace/sched-invalid.img
 
 .PHONY: all run clean clonkfs-image run-clonkfs
 
@@ -105,11 +105,11 @@ all: $(ISO)
 
 # Default boot uses ClonkFS root; FAT32 remains available as recovery.
 
-$(OBJ_DIR)/%.o: src/%.c
+$(OBJ_DIR)/%.o: c/%.c
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(OBJ_DIR)/%.o: src/%.s
+$(OBJ_DIR)/%.o: c/%.s
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -126,89 +126,89 @@ $(RUST_LIB): $(RUST_SOURCES)
 rust-toolchain:
 	tools/setup-rust-toolchain.sh
 
-$(BUILD_DIR)/userspace/init.o: src/userspace/init.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/init.o: c/userspace/init.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
-$(USER_INIT): $(BUILD_DIR)/userspace/init.o src/userspace/linker.lds
+$(USER_INIT): $(BUILD_DIR)/userspace/init.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds \
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds \
 	    $(BUILD_DIR)/userspace/init.o -o $@
 
-$(BUILD_DIR)/userspace/exec-hello.o: src/userspace/exec_hello.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/exec-hello.o: c/userspace/exec_hello.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
-$(BUILD_DIR)/userspace/exec-exit.o: src/userspace/exec_exit.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/exec-exit.o: c/userspace/exec_exit.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
-$(BUILD_DIR)/userspace/cwd-test.o: src/userspace/cwd_test.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/cwd-test.o: c/userspace/cwd_test.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
-$(BUILD_DIR)/userspace/argv-test.o: src/userspace/argv_test.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/argv-test.o: c/userspace/argv_test.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
-$(BUILD_DIR)/userspace/idle-test.o: src/userspace/idle_test.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/idle-test.o: c/userspace/idle_test.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
-$(BUILD_DIR)/userspace/input-test.o: src/userspace/input_test.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/input-test.o: c/userspace/input_test.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
-$(USER_EXEC_HELLO): $(BUILD_DIR)/userspace/exec-hello.o src/userspace/linker.lds
+$(USER_EXEC_HELLO): $(BUILD_DIR)/userspace/exec-hello.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
 
-$(USER_EXEC_EXIT): $(BUILD_DIR)/userspace/exec-exit.o src/userspace/linker.lds
+$(USER_EXEC_EXIT): $(BUILD_DIR)/userspace/exec-exit.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
 
-$(USER_CWD_TEST): $(BUILD_DIR)/userspace/cwd-test.o src/userspace/linker.lds
+$(USER_CWD_TEST): $(BUILD_DIR)/userspace/cwd-test.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
 
-$(USER_ARGV_TEST): $(BUILD_DIR)/userspace/argv-test.o src/userspace/linker.lds
+$(USER_ARGV_TEST): $(BUILD_DIR)/userspace/argv-test.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
 
-$(USER_IDLE_TEST): $(BUILD_DIR)/userspace/idle-test.o src/userspace/linker.lds
+$(USER_IDLE_TEST): $(BUILD_DIR)/userspace/idle-test.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
 
-$(USER_INPUT_TEST): $(BUILD_DIR)/userspace/input-test.o src/userspace/linker.lds
+$(USER_INPUT_TEST): $(BUILD_DIR)/userspace/input-test.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
 
-$(BUILD_DIR)/userspace/sched-a.o: src/userspace/sched_test.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/sched-a.o: c/userspace/sched_test.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) \
 	    -DSCHED_LABEL=65 -c $< -o $@
 
-$(BUILD_DIR)/userspace/sched-b.o: src/userspace/sched_test.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/sched-b.o: c/userspace/sched_test.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) \
 	    -DSCHED_LABEL=66 -c $< -o $@
 
-$(BUILD_DIR)/userspace/sched-fault.o: src/userspace/sched_fault.c src/abi/syscall.h
+$(BUILD_DIR)/userspace/sched-fault.o: c/userspace/sched_fault.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) \
 	    -c $< -o $@
 
-$(USER_SCHED_A): $(BUILD_DIR)/userspace/sched-a.o src/userspace/linker.lds
+$(USER_SCHED_A): $(BUILD_DIR)/userspace/sched-a.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
 
-$(USER_SCHED_B): $(BUILD_DIR)/userspace/sched-b.o src/userspace/linker.lds
+$(USER_SCHED_B): $(BUILD_DIR)/userspace/sched-b.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
 
-$(USER_SCHED_FAULT): $(BUILD_DIR)/userspace/sched-fault.o src/userspace/linker.lds
+$(USER_SCHED_FAULT): $(BUILD_DIR)/userspace/sched-fault.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T src/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
 
 $(OBJ_DIR)/init_embed.o: $(USER_INIT)
 	@mkdir -p $(dir $@)
@@ -263,8 +263,8 @@ $(ISO): $(ISO_KERNEL) $(ISO_CONFIG) $(ISO_FATIMG) $(ISO_CLONKFS_ROOT) $(ISO_INIT
 	: > $(ISO_BOOT_DIR)/clonkfs-root.flag
 	: > $(ISO_BOOT_DIR)/fat32-root.flag
 	objcopy -O binary $(KERNEL) $(BUILD_DIR)/clonk.bin
-	/tmp/nasm-profile/bin/nasm -f bin src/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin 2>/dev/null || nasm -f bin src/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin
-	python3 tools/patch_boot_asm.py $(KERNEL) src/boot/stage2.asm $(BUILD_DIR)/stage2.patched.asm
+	/tmp/nasm-profile/bin/nasm -f bin c/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin 2>/dev/null || nasm -f bin c/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin
+	python3 tools/patch_boot_asm.py $(KERNEL) c/boot/stage2.asm $(BUILD_DIR)/stage2.patched.asm
 	/tmp/nasm-profile/bin/nasm -f bin $(BUILD_DIR)/stage2.patched.asm -o $(BUILD_DIR)/stage2.bin 2>/dev/null || nasm -f bin $(BUILD_DIR)/stage2.patched.asm -o $(BUILD_DIR)/stage2.bin
 	dd if=/dev/zero bs=512 count=1680 status=none > $(BUILD_DIR)/boot.img
 	dd if=$(BUILD_DIR)/stage1.bin of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 count=1 seek=0 status=none

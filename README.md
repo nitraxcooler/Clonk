@@ -106,7 +106,7 @@ remaining text, including spaces, is written to the file. Other path-taking
 commands accept one path argument. The interactive input line is limited to
 511 characters; an overlong line is discarded rather than executed.
 
-The userspace syscall ABI is defined in [`src/abi/syscall.h`](src/abi/syscall.h).
+The userspace syscall ABI is defined in [`c/abi/syscall.h`](c/abi/syscall.h).
 The existing syscall IDs remain `WRITE=1`, `EXIT=2`, `READ=3`, and `CLEAR=4`.
 Filesystem calls use IDs `FS_OPEN=5`, `FS_READ=6`, `FS_WRITE=7`,
 `FS_READDIR=8`, `FS_CLOSE=9`, `FS_MKDIR=10`, `FS_UNLINK=11`, and
@@ -202,7 +202,7 @@ process exit, or user exception. These checks reduce accidental invalid
 accesses; they are not a formal security proof.
 
 The kernel routes keyboard characters to `/init` through a bounded
-kernel-owned queue and a line-buffered TTY layer (`src/kernel/tty.c`) while
+kernel-owned queue and a line-buffered TTY layer (`c/kernel/tty.c`) while
 userspace is active. When no input is queued, `READ` blocks the calling Ring 3
 task on a kernel wait queue so other runnable tasks can continue, and wakes it
 when keyboard input arrives. The current input translator handles basic
@@ -238,7 +238,7 @@ the mounted namespace.
 - **VFS:** mount-based path routing provides open, close, read, write,
   truncate, directory enumeration, metadata lookup, create, unlink, and
   directory creation operations to kernel clients.
-- **ClonkFS:** the native filesystem (`src/fs/clonkfs.c`, version 1) uses
+- **ClonkFS:** the native filesystem (`c/fs/clonkfs.c`, version 1) uses
   512-byte blocks, inode and data bitmaps, 100-byte inodes, 40-byte directory
   entries, 12 direct block pointers per inode (up to 6 KiB per file; the
   on-disk indirect pointer is reserved but not yet used), and up to
@@ -299,7 +299,7 @@ Screenshots coming soon.
 
 ```text
 Clonk/
-├── src/
+├── c/
 │   ├── abi/                # Shared syscall ABI
 │   ├── arch/x86_64/        # GDT, IDT, interrupt and privilege-transition code
 │   ├── boot/               # Limine protocol definitions
@@ -522,8 +522,8 @@ were not performed.
   12 direct blocks per file, and full VFS operations) mounted as the default
   Limine root, with FAT32 recovery retained and an AHCI-backed persistent root
   available via `make run-clonkfs-ahci`
-- Line-buffered TTY subsystem (`src/kernel/tty.c`), wait-queue-based blocking
-  for Ring 3 keyboard `READ` syscalls, and `src/userspace/input_test.c`
+- Line-buffered TTY subsystem (`c/kernel/tty.c`), wait-queue-based blocking
+  for Ring 3 keyboard `READ` syscalls, and `c/userspace/input_test.c`
   (`INPUT.ELF`)
 - Internal kernel `argv`/`argc` spawning infrastructure
   (`process_spawn_image_with_argv`)
@@ -563,8 +563,8 @@ NCQ, ATAPI, and hot-plug support. Neither ClonkFS nor FAT32 implements
 permissions, journaling, or crash recovery.
 Unexpected power loss may leave filesystem metadata inconsistent despite
 device cache flushes. Physical hardware and firmware variants have not been
-validated. Note also that `src/kernel/tty.c` is present in the tree and called
-by `src/drivers/keyboard/keyboard.c`, but is not yet listed in `GNUmakefile`'s
+validated. Note also that `c/kernel/tty.c` is present in the tree and called
+by `c/drivers/keyboard/keyboard.c`, but is not yet listed in `GNUmakefile`'s
 `C_SOURCES`.
 
 ## Kernel Panic
