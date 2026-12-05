@@ -31,3 +31,5 @@ pub mod kpanic;
 pub mod mem;
 pub mod string;
 pub mod time;
+pub mod tty;
+pub mod vt;

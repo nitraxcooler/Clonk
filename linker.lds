@@ -33,7 +33,7 @@ SECTIONS
     .data : {
         *(.data .data.*)
         *(.ldata .ldata.*)
-        *(.requests)
+        KEEP(*(.requests))
     } :data
 
     .bss : {

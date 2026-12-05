@@ -37,7 +37,8 @@ QEMU_MONITOR ?= none
 
 CFLAGS = -Wall -Wextra -std=gnu11 -ffreestanding -fno-stack-protector \
          -fno-pie -fno-PIC -m64 -march=x86-64 -mno-red-zone -mcmodel=large \
-         -mno-mmx -mno-sse -mno-sse2 -mno-80387 -msoft-float -I src
+         -mno-mmx -mno-sse -mno-sse2 -mno-80387 -msoft-float \
+         -ffunction-sections -fdata-sections -I src
 USER_CFLAGS = -Wall -Wextra -std=gnu11 -ffreestanding -fno-stack-protector \
               -fno-pie -m64 -march=x86-64 -mno-red-zone -mcmodel=small \
               -mno-mmx -mno-sse -mno-sse2 -mno-80387 -msoft-float -I src
@@ -46,7 +47,7 @@ ifneq ($(findstring clang,$(CC)),)
 CFLAGS += --target=$(TARGET_TRIPLE)
 endif
 
-LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie -T linker.lds
+LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T linker.lds
 
 C_SOURCES = \
     src/kernel/main.c \
@@ -55,8 +56,6 @@ C_SOURCES = \
     src/kernel/elf.c \
     src/kernel/process.c \
     src/kernel/usermode.c \
-    src/kernel/tty.c \
-    src/kernel/vt.c \
     src/kernel/userfs.c \
     src/kernel/usercopy.c \
     src/kernel/heap.c \
