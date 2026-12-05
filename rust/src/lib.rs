@@ -25,20 +25,28 @@ fn rust_panic(_info: &PanicInfo) -> ! {
     }
 }
 
-pub mod elf;
-pub mod gdt;
-pub mod heap;
-pub mod idt;
-pub mod kpanic;
-pub mod keyboard;
-pub mod mem;
-pub mod pmm;
-pub mod process;
-pub mod string;
-pub mod time;
-pub mod tty;
-pub mod usercopy;
-pub mod userfs;
-pub mod usermode;
-pub mod vmm;
-pub mod vt;
+// Organized module tree.
+pub mod arch;
+pub mod mm;
+pub mod task;
+pub mod io;
+pub mod support;
+
+// Flat re-exports keep existing `crate::<module>::...` paths stable.
+pub use arch::gdt;
+pub use arch::idt;
+pub use mm::mem;
+pub use mm::pmm;
+pub use mm::vmm;
+pub use mm::heap;
+pub use task::process;
+pub use task::elf;
+pub use task::usermode;
+pub use task::usercopy;
+pub use task::userfs;
+pub use io::tty;
+pub use io::vt;
+pub use io::keyboard;
+pub use support::kpanic;
+pub use support::time;
+pub use support::string;
