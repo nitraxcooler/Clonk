@@ -25,6 +25,8 @@ fn rust_panic(_info: &PanicInfo) -> ! {
     }
 }
 
+pub mod gdt;
 pub mod kpanic;
 pub mod mem;
 pub mod string;
+pub mod time;

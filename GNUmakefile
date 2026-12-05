@@ -54,7 +54,6 @@ C_SOURCES = \
     src/kernel/vmm.c \
     src/kernel/elf.c \
     src/kernel/process.c \
-    src/kernel/time.c \
     src/kernel/usermode.c \
     src/kernel/tty.c \
     src/kernel/vt.c \
@@ -67,7 +66,6 @@ C_SOURCES = \
     src/fs/clonkfs.c \
     src/graphics/font.c \
     src/arch/x86_64/idt.c \
-    src/arch/x86_64/gdt.c \
     src/drivers/keyboard/keyboard.c \
     src/drivers/storage/ramdisk.c \
     src/drivers/storage/ahci.c \
