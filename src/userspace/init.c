@@ -3507,22 +3507,27 @@ static void command_kill(char **tokens, size_t count) {
     }
 }
 
-static void command_wait(uint64_t pid) {
-    int64_t rc = sys_wait(pid, 0);
-    if (rc != 0) {
+static void command_wait(char **tokens, size_t count) {
+    if (count != 1U) {
+        (void)write_text("Usage: wait PID\n");
+        return;
+    }
+    uint64_t pid = 0U;
+    if (!parse_unsigned_number(tokens[0], &pid)) {
+        (void)write_text("wait: invalid PID\n");
+        return;
+    }
+    int64_t status = 0;
+    int64_t waited = syscall2(CLONK_SYS_WAIT, pid, (uint64_t)(uintptr_t)&status);
+    if (waited != (int64_t)pid) {
         (void)write_text("wait: no such process\n");
         return;
     }
-    /* Wait in a loop, yielding CPU each iteration */
-    clonk_time_info info;
-    do {
-        (void)syscall0(CLONK_SYS_YIELD);
-        if (sys_gettime(&info) != 0) {
-            (void)write_text("wait: time syscall failed\n");
-            return;
-        }
-    } while (rc == 0 && info.uptime_ticks < UINT64_MAX);
-    (void)write_text("wait: process exited\n");
+    (void)write_text("Process ");
+    write_signed_number((int64_t)pid);
+    (void)write_text(" exited with status ");
+    write_signed_number(status);
+    (void)write_text(".\n");
 }
 
 static bool test_strings_equal(const char *left, const char *right) {
@@ -3820,6 +3825,9 @@ static void run_stage(char *line) {
     } else if (strings_equal(command, command_length, "ps") &&
                *arguments == '\0') {
         command_ps();
+    } else if (strings_equal(command, command_length, "pid") &&
+               *arguments == '\0') {
+        command_pid();
     } else if (strings_equal(command, command_length, "date") &&
                *arguments == '\0') {
         command_date();
@@ -3922,6 +3930,14 @@ static void run_stage(char *line) {
             (void)write_text("Usage: kill PID [SIGNAL]\n");
         } else {
             command_kill(command_tokens, count);
+        }
+    } else if (strings_equal(command, command_length, "wait")) {
+        size_t count = 0U;
+        if (!collect_tokens(arguments, command_tokens, MAX_COMMAND_TOKENS,
+                            &count) || count != 1U) {
+            (void)write_text("Usage: wait PID\n");
+        } else {
+            command_wait(command_tokens, count);
         }
     } else if (strings_equal(command, command_length, "basename") ||
                strings_equal(command, command_length, "dirname")) {
