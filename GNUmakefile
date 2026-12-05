@@ -64,7 +64,6 @@ C_SOURCES = \
     src/fs/fat32.c \
     src/fs/clonkfs.c \
     src/graphics/font.c \
-    src/drivers/keyboard/keyboard.c \
     src/drivers/storage/ramdisk.c \
     src/drivers/storage/ahci.c \
     src/drivers/pci/pci.c \
