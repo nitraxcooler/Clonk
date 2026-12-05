@@ -38,6 +38,7 @@ pub mod string;
 pub mod time;
 pub mod tty;
 pub mod usercopy;
+pub mod userfs;
 pub mod usermode;
 pub mod vmm;
 pub mod vt;
