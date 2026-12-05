@@ -26,6 +26,7 @@ fn rust_panic(_info: &PanicInfo) -> ! {
 }
 
 pub mod gdt;
+pub mod heap;
 pub mod idt;
 pub mod kpanic;
 pub mod keyboard;

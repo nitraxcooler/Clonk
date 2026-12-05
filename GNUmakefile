@@ -56,7 +56,6 @@ C_SOURCES = \
     src/kernel/usermode.c \
     src/kernel/userfs.c \
     src/kernel/usercopy.c \
-    src/kernel/heap.c \
     src/kernel/blockdev.c \
     src/fs/vfs.c \
     src/fs/fat32.c \
