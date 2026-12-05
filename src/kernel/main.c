@@ -573,6 +573,76 @@ void _start(void) {
         }
         framebuffer = &fallback_fb;
     }
+    /* If framebuffer is above 1GB, bootloader page tables don't map it yet.
+     * Map needed 2MB pages in the bootloader HHDM PDPT before touching the framebuffer. */
+    if (framebuffer != NULL && framebuffer->address != NULL) {
+        uint64_t fb_phys = (uint64_t)framebuffer->address - 0xFFFF800000000000ULL;
+        uint64_t fb_bytes = (uint64_t)framebuffer->pitch * (uint64_t)framebuffer->height;
+        if (fb_phys >= 0x40000000ULL) {
+            volatile uint64_t *pml4 = (volatile uint64_t *)0x1000ULL;
+            uint64_t pdpt_hi_phys = pml4[256] & ~0xFFFULL;
+            volatile uint64_t *pdpt_hi = (volatile uint64_t *)pdpt_hi_phys;
+            static uint64_t extra_pd[512] __attribute__((aligned(4096)));
+            static int extra_pd_used = 0;
+            uint64_t start = fb_phys & ~0x1FFFFFULL;
+            uint64_t end = (fb_phys + fb_bytes + 0x1FFFFFULL) & ~0x1FFFFFULL;
+            for (uint64_t pa = start; pa < end; pa += 0x200000ULL) {
+                uint64_t pdpt_i = (pa >> 30) & 0x1FFULL;
+                uint64_t pd_i = (pa >> 21) & 0x1FFULL;
+                volatile uint64_t *pd;
+                if ((pdpt_hi[pdpt_i] & 0x1ULL) == 0) {
+                    /* use a static PD (virtual address) but we need its physical address.
+                     * Before vm_init we can't convert easily; place PD in identity-mapped BSS
+                     * by using a fixed low-memory page instead. */
+                    uint64_t pd_phys = 0x5000ULL;
+                    pd = (volatile uint64_t *)pd_phys;
+                    for (int i = 0; i < 512; i++) pd[i] = 0;
+                    pdpt_hi[pdpt_i] = pd_phys | 0x3ULL;
+                    (void)extra_pd; (void)extra_pd_used;
+                } else {
+                    uint64_t pd_phys = pdpt_hi[pdpt_i] & ~0xFFFULL;
+                    pd = (volatile uint64_t *)pd_phys;
+                }
+                if ((pd[pd_i] & 0x1ULL) == 0) {
+                    pd[pd_i] = pa | 0x83ULL; /* present|writable|huge(2MB) */
+                }
+            }
+            __asm__ volatile ("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax", "memory");
+        }
+    }
+
+    /* If framebuffer is above 1GB, bootloader page tables don't map it yet.
+     * Map needed 2MB pages in the bootloader HHDM PDPT before touching the framebuffer. */
+    if (framebuffer != NULL && framebuffer->address != NULL) {
+        uint64_t fb_phys = (uint64_t)framebuffer->address - 0xFFFF800000000000ULL;
+        uint64_t fb_bytes = (uint64_t)framebuffer->pitch * (uint64_t)framebuffer->height;
+        if (fb_phys >= 0x40000000ULL) {
+            volatile uint64_t *pml4 = (volatile uint64_t *)0x1000ULL;
+            uint64_t pdpt_hi_phys = pml4[256] & ~0xFFFULL;
+            volatile uint64_t *pdpt_hi = (volatile uint64_t *)pdpt_hi_phys;
+            uint64_t start = fb_phys & ~0x1FFFFFULL;
+            uint64_t end = (fb_phys + fb_bytes + 0x1FFFFFULL) & ~0x1FFFFFULL;
+            for (uint64_t pa = start; pa < end; pa += 0x200000ULL) {
+                uint64_t pdpt_i = (pa >> 30) & 0x1FFULL;
+                uint64_t pd_i = (pa >> 21) & 0x1FFULL;
+                volatile uint64_t *pd;
+                if ((pdpt_hi[pdpt_i] & 0x1ULL) == 0) {
+                    uint64_t pd_phys = 0x5000ULL; /* free page below stage2 stack */
+                    pd = (volatile uint64_t *)pd_phys;
+                    for (int i = 0; i < 512; i++) pd[i] = 0;
+                    pdpt_hi[pdpt_i] = pd_phys | 0x3ULL;
+                } else {
+                    uint64_t pd_phys = pdpt_hi[pdpt_i] & ~0xFFFULL;
+                    pd = (volatile uint64_t *)pd_phys;
+                }
+                if ((pd[pd_i] & 0x1ULL) == 0) {
+                    pd[pd_i] = pa | 0x83ULL; /* present|writable|huge(2MB) */
+                }
+            }
+            __asm__ volatile ("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax", "memory");
+        }
+    }
+
     vt_init(framebuffer);
     tty_init();
 

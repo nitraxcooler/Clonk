@@ -46,6 +46,7 @@ uint64_t *process_syscall_return(uint64_t *frame);
 uint64_t *process_timer_interrupt(uint64_t *frame);
 bool process_exit_current(int64_t status);
 uint64_t *process_terminate_current(int64_t status);
+bool process_request_terminate_current(int64_t status);
 bool process_prepare_init_exit(void);
 void process_reap_deferred_stacks(void);
 void process_return_to_kernel(void) __attribute__((noreturn));

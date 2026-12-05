@@ -46,6 +46,23 @@ static void vt_blank_cell(vt_screen *screen, uint32_t row, uint32_t column) {
     screen->color[row][column] = 0U;
 }
 
+static void vt_put_pixel(uint32_t x, uint32_t y, uint32_t color) {
+    volatile uint8_t *fb = (volatile uint8_t *)vt_framebuffer->address;
+    uint64_t offset = (uint64_t)y * vt_framebuffer->pitch + (uint64_t)x * ((vt_framebuffer->bpp + 7U) / 8U);
+    uint32_t bytespp = (vt_framebuffer->bpp + 7U) / 8U;
+    if (bytespp == 4U) {
+        *(volatile uint32_t *)(fb + offset) = color;
+    } else if (bytespp == 3U) {
+        fb[offset + 0] = (uint8_t)(color & 0xFFU);
+        fb[offset + 1] = (uint8_t)((color >> 8) & 0xFFU);
+        fb[offset + 2] = (uint8_t)((color >> 16) & 0xFFU);
+    } else if (bytespp == 2U) {
+        /* VGA-like 16bpp fallback (not expected for GUI path). */
+        uint16_t v = (uint16_t)(((color >> 3) & 0x1FU) | (((color >> 10) & 0x3FU) << 5) | (((color >> 19) & 0x1FU) << 11));
+        *(volatile uint16_t *)(fb + offset) = v;
+    }
+}
+
 static void vt_draw_cell(uint32_t tty, uint32_t row, uint32_t column) {
     if (!vt_valid(tty) || vt_framebuffer == NULL) return;
     if (row >= vt_rows || column >= vt_columns) return;
@@ -57,8 +74,6 @@ static void vt_draw_cell(uint32_t tty, uint32_t row, uint32_t column) {
         return;
     }
 
-    volatile uint32_t *pixels = (volatile uint32_t *)vt_framebuffer->address;
-    uint32_t pitch_pixels = vt_framebuffer->pitch / 4U;
     uint8_t character = vt_screens[tty].text[row][column];
     uint32_t foreground = vt_screens[tty].color[row][column];
 
@@ -66,7 +81,7 @@ static void vt_draw_cell(uint32_t tty, uint32_t row, uint32_t column) {
         uint8_t glyph = font8x16[character][glyph_row];
         for (uint32_t glyph_column = 0U; glyph_column < VT_CELL_WIDTH; ++glyph_column) {
             uint32_t color = (glyph & (1U << (7U - glyph_column))) ? foreground : 0U;
-            pixels[(y + glyph_row) * pitch_pixels + (x + glyph_column)] = color;
+            vt_put_pixel(x + glyph_column, y + glyph_row, color);
         }
     }
 }
@@ -74,11 +89,11 @@ static void vt_draw_cell(uint32_t tty, uint32_t row, uint32_t column) {
 void vt_redraw(uint32_t tty) {
     if (!vt_valid(tty) || vt_framebuffer == NULL) return;
 
-    volatile uint32_t *pixels = (volatile uint32_t *)vt_framebuffer->address;
-    uint32_t pitch_pixels = vt_framebuffer->pitch / 4U;
-    for (uint32_t i = 0U; i < pitch_pixels * vt_framebuffer->height; ++i) {
-        pixels[i] = 0U;
-    }
+    /* Clear screen. */
+    volatile uint8_t *fb = (volatile uint8_t *)vt_framebuffer->address;
+    uint64_t total = (uint64_t)vt_framebuffer->pitch * (uint64_t)vt_framebuffer->height;
+    for (uint64_t i = 0; i < total; ++i) fb[i] = 0;
+
     for (uint32_t row = 0U; row < vt_rows; ++row) {
         for (uint32_t column = 0U; column < vt_columns; ++column) {
             vt_draw_cell(tty, row, column);

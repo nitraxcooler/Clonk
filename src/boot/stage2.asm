@@ -64,42 +64,43 @@ start2:
     mov byte [boot_mode], 0
     mov si,msg_norm
     call print
-    ; try VBE 1024x768x32
-    mov byte [fb_ok],0
-    mov ax,0x4F00
-    mov di,0x7000
-    mov dword [0x7000],'VBE2'
-    int 0x10
-    cmp ax,0x004F
-    jne .no_vbe
-    mov ax,0x4F01
-    mov cx,0x4118
-    mov di,0x7200
-    int 0x10
-    cmp ax,0x004F
-    jne .no_vbe
-    ; check 32bpp
-    cmp byte [0x7200+25],32
-    jne .no_vbe
-    mov ax,0x4F02
-    mov bx,0x4118
-    int 0x10
-    cmp ax,0x004F
-    jne .no_vbe
-    mov byte [fb_ok],1
-.no_vbe:
 
 .load:
+    mov si,msg_load
+    call print
+
+    ; Try to set a VBE linear framebuffer mode for the GUI.
+    ; If this fails, kernel falls back to VGA text-memory framebuffer.
+    mov byte [fb_ok], 0
+    mov ax, 0x4F01
+    mov cx, 0x4112          ; 640x480x32, linear FB requested
+    mov di, 0x7200
+    int 0x10
+    cmp ax, 0x004F
+    jne .no_vbe
+    test word [0x7200], 0x0080  ; linear framebuffer supported
+    jz .no_vbe
+    cmp byte [0x7200+25], 24    ; need >=24bpp
+    jb .no_vbe
+    mov ax, 0x4F02
+    mov bx, 0x4112
+    int 0x10
+    cmp ax, 0x004F
+    jne .no_vbe
+    mov byte [fb_ok], 1
+.no_vbe:
+    cli
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov sp, 0x7C00
+
     in al,0x92
     or al,2
     out 0x92,al
 
     lgdt [gd]
-    mov si,msg_load
-    call print
-
-
-    cli
     mov eax,cr0
     or al,1
     mov cr0,eax

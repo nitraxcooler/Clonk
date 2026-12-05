@@ -681,9 +681,7 @@ uint64_t *process_timer_interrupt(uint64_t *frame) {
     return process_syscall_return(frame);
 }
 
-uint64_t *process_terminate_current(int64_t status) {
-    if (current_process < 0) return NULL;
-    process_task *current = &process_table[current_process];
+static void process_mark_zombie(process_task *current, int64_t status) {
     current->exit_status = status;
     current->state = PROCESS_ZOMBIE;
     if (current->filesystem != NULL) {
@@ -695,7 +693,25 @@ uint64_t *process_terminate_current(int64_t status) {
         wake_waiting_parent(current);
     }
     release_wait_queue_membership(current);
+}
+
+uint64_t *process_terminate_current(int64_t status) {
+    if (current_process < 0) return NULL;
+    process_mark_zombie(&process_table[current_process], status);
     return schedule_next();
+}
+
+/* Safe to call from IRQ context: mark current process for termination and
+ * let the next timer/syscall return switch away from it. */
+bool process_request_terminate_current(int64_t status) {
+    if (current_process < 0) return false;
+    process_task *current = &process_table[current_process];
+    if (current->state != PROCESS_RUNNING && current->state != PROCESS_BLOCKED) {
+        return false;
+    }
+    process_mark_zombie(current, status);
+    reschedule_pending = true;
+    return true;
 }
 
 bool process_exit_current(int64_t status) {

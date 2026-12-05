@@ -208,12 +208,17 @@ void keyboard_handler(void) {
            keyboard_serial_write("\n");
        }
        if (user_mode_active && target_tty != CLONK_VT_USER) {
-           /* Hand off to the kernel shell on the newly focused tty. */
+           /* Hand off to the kernel shell on the newly focused tty.
+            * Request termination from IRQ context; the next timer/syscall
+            * return will switch away from the userspace process. */
            user_mode_active = false;
-           (void)process_terminate_current(0);
+           user_respawn_requested = false;
+           (void)process_request_terminate_current(0);
        } else if (!user_mode_active && target_tty == CLONK_VT_USER) {
            /* Ask the kernel loop to relaunch the userspace shell. */
-           user_respawn_requested = true;
+           if (!user_respawn_requested) {
+               user_respawn_requested = true;
+           }
        }
        irq_restore(flags);
        return;

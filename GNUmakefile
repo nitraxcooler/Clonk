@@ -18,7 +18,7 @@ KERNEL = $(BUILD_DIR)/clonk.elf
 ISO = $(BUILD_DIR)/clonk.iso
 
 ifneq ($(DISPLAY)$(WAYLAND_DISPLAY),)
-QEMU_DISPLAY ?= gtk
+QEMU_DISPLAY ?= sdl
 else
 QEMU_DISPLAY ?= none
 endif
