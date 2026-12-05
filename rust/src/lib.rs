@@ -31,6 +31,7 @@ pub mod mm;
 pub mod task;
 pub mod io;
 pub mod support;
+pub mod drivers;
 
 // Flat re-exports keep existing `crate::<module>::...` paths stable.
 pub use arch::gdt;
@@ -50,3 +51,4 @@ pub use io::keyboard;
 pub use support::kpanic;
 pub use support::time;
 pub use support::string;
+pub use drivers::blockdev;
