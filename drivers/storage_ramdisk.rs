@@ -119,7 +119,7 @@ unsafe fn register_ramdisk(name: *const u8, buf: *mut u8, size: u64) {
     (*rd).buffer = buf;
     (*rd).byte_size = size;
     (*dev).name = name as *const i8;
-    (*dev).sector_count = (size + BLOCKDEV_SECTOR_SIZE - 1) / BLOCKDEV_SECTOR_SIZE;
+    (*dev).sector_count = (size + (BLOCKDEV_SECTOR_SIZE as u64) - 1) / (BLOCKDEV_SECTOR_SIZE as u64);
     (*dev).sector_size = BLOCKDEV_SECTOR_SIZE as u32;
     (*dev).dev_data = rd as *mut core::ffi::c_void;
     (*dev).read = Some(ramdisk_read);
@@ -135,8 +135,8 @@ unsafe fn register_ramdisk(name: *const u8, buf: *mut u8, size: u64) {
 unsafe extern "C" fn ramdisk_read(dev_data: *mut core::ffi::c_void, lba: u64,
                                   count: u32, buffer: *mut core::ffi::c_void) -> i32 {
     let rd = &*(dev_data as *mut RamdiskData);
-    let offset = lba * BLOCKDEV_SECTOR_SIZE;
-    let length = count as u64 * BLOCKDEV_SECTOR_SIZE;
+    let offset = lba * (BLOCKDEV_SECTOR_SIZE as u64);
+    let length = count as u64 * (BLOCKDEV_SECTOR_SIZE as u64);
     if offset + length > (*rd).byte_size { return -1; }
     memcpy(buffer, (*rd).buffer.add(offset as usize) as *const core::ffi::c_void, length as usize);
     0
@@ -145,8 +145,8 @@ unsafe extern "C" fn ramdisk_read(dev_data: *mut core::ffi::c_void, lba: u64,
 unsafe extern "C" fn ramdisk_write(dev_data: *mut core::ffi::c_void, lba: u64,
                                    count: u32, buffer: *const core::ffi::c_void) -> i32 {
     let rd = &*(dev_data as *mut RamdiskData);
-    let offset = lba * BLOCKDEV_SECTOR_SIZE;
-    let length = count as u64 * BLOCKDEV_SECTOR_SIZE;
+    let offset = lba * (BLOCKDEV_SECTOR_SIZE as u64);
+    let length = count as u64 * (BLOCKDEV_SECTOR_SIZE as u64);
     if offset + length > (*rd).byte_size { return -1; }
     memcpy((*rd).buffer.add(offset as usize) as *mut core::ffi::c_void, buffer, length as usize);
     0
@@ -214,7 +214,7 @@ pub unsafe extern "C" fn ramdisk_init() {
         let names = [b"ramdisk0\0", b"ramdisk1\0", b"ramdisk2\0", b"ramdisk3\0",
                      b"ramdisk4\0", b"ramdisk5\0", b"ramdisk6\0", b"ramdisk7\0"];
         (*dev).name = names[i as usize].as_ptr() as *const i8;
-        (*dev).sector_count = ((*file).size + BLOCKDEV_SECTOR_SIZE - 1) / BLOCKDEV_SECTOR_SIZE;
+        (*dev).sector_count = ((*file).size + (BLOCKDEV_SECTOR_SIZE as u64) - 1) / (BLOCKDEV_SECTOR_SIZE as u64);
         (*dev).sector_size = BLOCKDEV_SECTOR_SIZE as u32;
         (*dev).dev_data = rd_ptr as *mut core::ffi::c_void;
         (*dev).read = Some(ramdisk_read);

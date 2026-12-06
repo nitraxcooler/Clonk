@@ -4,7 +4,7 @@
 use core::ffi::c_char;
 use core::ptr;
 
-pub const BLOCKDEV_SECTOR_SIZE: u64 = 512;
+pub const BLOCKDEV_SECTOR_SIZE: u32 = 512;
 
 pub type BlockdevReadFn = unsafe extern "C" fn(*mut core::ffi::c_void, u64, u32, *mut core::ffi::c_void) -> i32;
 pub type BlockdevWriteFn = unsafe extern "C" fn(*mut core::ffi::c_void, u64, u32, *const core::ffi::c_void) -> i32;

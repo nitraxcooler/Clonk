@@ -11,15 +11,17 @@ use crate::gdt::arch_enable_nx;
 use crate::kpanic::kernel_panic;
 use crate::pmm::{pmm_alloc_page, pmm_free_page};
 
-const PAGE_SIZE: u64 = 4096;
-const PAGE_TABLE_ENTRIES: u64 = 512;
+pub const PAGE_SIZE: u64 = 4096;
+pub const PAGE_TABLE_ENTRIES: u64 = 512;
 
-const PAGE_PRESENT: u64 = 0x001;
-const PAGE_WRITABLE: u64 = 0x002;
-const PAGE_USER: u64 = 0x004;
-const PAGE_LARGE: u64 = 0x080;
-const PAGE_NX: u64 = 0x8000_0000_0000_0000;
-const PAGE_ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+pub const PAGE_PRESENT: u64 = 0x001;
+pub const PAGE_WRITABLE: u64 = 0x002;
+pub const PAGE_USER: u64 = 0x004;
+pub const PAGE_LARGE: u64 = 0x080;
+pub const PAGE_NX: u64 = 0x8000_0000_0000_0000;
+pub const PAGE_ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+pub const PAGE_CACHE_DISABLE: u64 = 0x008;
+pub const PAGE_WRITE_THROUGH: u64 = 0x010;
 
 #[repr(C)]
 struct HhdmResponse {

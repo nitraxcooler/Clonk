@@ -5,13 +5,16 @@ const PCI_CONFIG_ADDRESS: u16 = 0xCF8;
 const PCI_CONFIG_DATA: u16 = 0xCFC;
 const PCI_CONFIG_ENABLE: u32 = 0x8000_0000;
 
-const PCI_OFFSET_VENDOR: u8 = 0x00;
-const PCI_OFFSET_COMMAND: u8 = 0x04;
-const PCI_OFFSET_BAR0: u8 = 0x10;
+pub const PCI_OFFSET_VENDOR: u8 = 0x00;
+pub const PCI_OFFSET_COMMAND: u8 = 0x04;
+pub const PCI_OFFSET_BAR0: u8 = 0x10;
 
-const PCI_CLASS_STORAGE: u8 = 0x01;
-const PCI_SUBCLASS_SATA: u8 = 0x06;
-const PCI_PROGIF_AHCI: u8 = 0x01;
+pub const PCI_CLASS_STORAGE: u8 = 0x01;
+pub const PCI_SUBCLASS_SATA: u8 = 0x06;
+pub const PCI_PROGIF_AHCI: u8 = 0x01;
+
+pub const PCI_COMMAND_MEMORY: u32 = 0x02;
+pub const PCI_COMMAND_MASTER: u32 = 0x04;
 
 unsafe fn outl(port: u16, mut value: u32) {
     core::arch::asm!("out dx, eax", in("dx") port, inout("eax") value => _, options(nomem, nostack, preserves_flags));
