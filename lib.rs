@@ -23,6 +23,7 @@ pub mod fs;
 pub mod mm;
 pub mod task;
 pub mod io;
+pub mod shell;
 pub mod support;
 
 // Flat re-exports keep existing `crate::<module>::...` paths stable.
