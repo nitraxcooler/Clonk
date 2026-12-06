@@ -38,10 +38,10 @@ QEMU_MONITOR ?= none
 CFLAGS = -Wall -Wextra -std=gnu11 -ffreestanding -fno-stack-protector \
          -fno-pie -fno-PIC -m64 -march=x86-64 -mno-red-zone -mcmodel=large \
          -mno-mmx -mno-sse -mno-sse2 -mno-80387 -msoft-float \
-         -ffunction-sections -fdata-sections -I c
+         -ffunction-sections -fdata-sections -I user
 USER_CFLAGS = -Wall -Wextra -std=gnu11 -ffreestanding -fno-stack-protector \
               -fno-pie -m64 -march=x86-64 -mno-red-zone -mcmodel=small \
-              -mno-mmx -mno-sse -mno-sse2 -mno-80387 -msoft-float -I c
+              -mno-mmx -mno-sse -mno-sse2 -mno-80387 -msoft-float -I user
 
 ifneq ($(findstring clang,$(CC)),)
 CFLAGS += --target=$(TARGET_TRIPLE)
@@ -89,21 +89,17 @@ FATIMG_PROGRAMS = --hello-elf $(USER_EXEC_HELLO) --exit-elf $(USER_EXEC_EXIT) \
                   --fault-elf $(USER_SCHED_FAULT) --input-test-elf $(USER_INPUT_TEST) \
                   --cwd-elf $(USER_CWD_TEST) --argv-elf $(USER_ARGV_TEST) \
                   --idle-elf $(USER_IDLE_TEST) \
-                  --bad-elf c/userspace/sched-invalid.img
+                  --bad-elf user/sched-invalid.img
 FATIMG_PROGRAM_FILES = $(USER_EXEC_HELLO) $(USER_EXEC_EXIT) \
                        $(USER_SCHED_A) $(USER_SCHED_B) $(USER_SCHED_FAULT) \
                        $(USER_INPUT_TEST) $(USER_CWD_TEST) $(USER_ARGV_TEST) \
-                       $(USER_IDLE_TEST) c/userspace/sched-invalid.img
+                       $(USER_IDLE_TEST) user/sched-invalid.img
 
 .PHONY: all run clean clonkfs-image run-clonkfs
 
 all: $(ISO)
 
 # Default boot uses ClonkFS root; FAT32 remains available as recovery.
-
-$(OBJ_DIR)/%.o: c/%.c
-	mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 $(OBJ_DIR)/%.o: %.s
 	mkdir -p $(dir $@)
@@ -122,13 +118,13 @@ $(RUST_LIB): $(RUST_SOURCES)
 rust-toolchain:
 	tools/setup-rust-toolchain.sh
 
-$(BUILD_DIR)/userspace/init.o: c/userspace/init.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/init.o: user/init.c user/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
-$(USER_INIT): $(BUILD_DIR)/userspace/init.o c/userspace/linker.lds
+$(USER_INIT): $(BUILD_DIR)/userspace/init.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds \
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T user/linker.lds \
 	    $(BUILD_DIR)/userspace/init.o -o $@
 
 $(BUILD_DIR)/userspace/exec-hello.o: user/exec_hello.rs user/sys.rs
@@ -155,29 +151,29 @@ $(BUILD_DIR)/userspace/input-test.o: user/input_test.rs user/sys.rs
 	mkdir -p $(dir $@)
 	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/input_test.rs
 
-$(USER_EXEC_HELLO): $(BUILD_DIR)/userspace/exec-hello.o c/userspace/linker.lds
+$(USER_EXEC_HELLO): $(BUILD_DIR)/userspace/exec-hello.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds $< $(USER_CORE_LIB) -o $@
 
-$(USER_EXEC_EXIT): $(BUILD_DIR)/userspace/exec-exit.o c/userspace/linker.lds
+$(USER_EXEC_EXIT): $(BUILD_DIR)/userspace/exec-exit.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds $< $(USER_CORE_LIB) -o $@
 
-$(USER_CWD_TEST): $(BUILD_DIR)/userspace/cwd-test.o c/userspace/linker.lds
+$(USER_CWD_TEST): $(BUILD_DIR)/userspace/cwd-test.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds $< $(USER_CORE_LIB) -o $@
 
-$(USER_ARGV_TEST): $(BUILD_DIR)/userspace/argv-test.o c/userspace/linker.lds
+$(USER_ARGV_TEST): $(BUILD_DIR)/userspace/argv-test.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds $< $(USER_CORE_LIB) -o $@
 
-$(USER_IDLE_TEST): $(BUILD_DIR)/userspace/idle-test.o c/userspace/linker.lds
+$(USER_IDLE_TEST): $(BUILD_DIR)/userspace/idle-test.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds $< $(USER_CORE_LIB) -o $@
 
-$(USER_INPUT_TEST): $(BUILD_DIR)/userspace/input-test.o c/userspace/linker.lds
+$(USER_INPUT_TEST): $(BUILD_DIR)/userspace/input-test.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(BUILD_DIR)/userspace/sched-a.o: user/sched_test.rs user/sys.rs
 	mkdir -p $(dir $@)
@@ -191,17 +187,17 @@ $(BUILD_DIR)/userspace/sched-fault.o: user/sched_fault.rs user/sys.rs
 	mkdir -p $(dir $@)
 	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/sched_fault.rs
 
-$(USER_SCHED_A): $(BUILD_DIR)/userspace/sched-a.o c/userspace/linker.lds
+$(USER_SCHED_A): $(BUILD_DIR)/userspace/sched-a.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds $< $(USER_CORE_LIB) -o $@
 
-$(USER_SCHED_B): $(BUILD_DIR)/userspace/sched-b.o c/userspace/linker.lds
+$(USER_SCHED_B): $(BUILD_DIR)/userspace/sched-b.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds $< $(USER_CORE_LIB) -o $@
 
-$(USER_SCHED_FAULT): $(BUILD_DIR)/userspace/sched-fault.o c/userspace/linker.lds
+$(USER_SCHED_FAULT): $(BUILD_DIR)/userspace/sched-fault.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(OBJ_DIR)/init_embed.o: $(USER_INIT)
 	@mkdir -p $(dir $@)
