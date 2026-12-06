@@ -133,21 +133,21 @@ $(BUILD_DIR)/userspace/exec-hello.o: user/exec_hello.rs user/sys.rs
 	mkdir -p $(dir $@)
 	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/exec_hello.rs
 
-$(BUILD_DIR)/userspace/exec-exit.o: c/userspace/exec_exit.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/exec-exit.o: user/exec_exit.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/exec_exit.rs
 
-$(BUILD_DIR)/userspace/cwd-test.o: c/userspace/cwd_test.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/cwd-test.o: user/cwd_test.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/cwd_test.rs
 
 $(BUILD_DIR)/userspace/argv-test.o: c/userspace/argv_test.c c/abi/syscall.h
 	mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
 
-$(BUILD_DIR)/userspace/idle-test.o: c/userspace/idle_test.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/idle-test.o: user/idle_test.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/idle_test.rs
 
 $(BUILD_DIR)/userspace/input-test.o: c/userspace/input_test.c c/abi/syscall.h
 	mkdir -p $(dir $@)
@@ -187,10 +187,9 @@ $(BUILD_DIR)/userspace/sched-b.o: c/userspace/sched_test.c c/abi/syscall.h
 	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) \
 	    -DSCHED_LABEL=66 -c $< -o $@
 
-$(BUILD_DIR)/userspace/sched-fault.o: c/userspace/sched_fault.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/sched-fault.o: user/sched_fault.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) \
-	    -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/sched_fault.rs
 
 $(USER_SCHED_A): $(BUILD_DIR)/userspace/sched-a.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
