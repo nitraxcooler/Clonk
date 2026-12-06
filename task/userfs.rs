@@ -5,7 +5,7 @@ use core::ffi::{c_char, c_void};
 use core::ptr;
 
 use crate::heap::{kfree, kmalloc};
-use crate::mem::memset;
+
 use crate::vmm::vm_user_range_writable;
 
 const USERFS_CONSOLE_COLOR: u32 = 0x00FF_FFFF;

@@ -8,7 +8,7 @@ use core::ptr;
 use crate::elf::elf_load_user;
 use crate::heap::{kfree, kmalloc};
 use crate::kpanic::kernel_panic;
-use crate::mem::{memcpy, memset};
+use crate::mem::memcpy;
 use crate::vmm::{
     vm_destroy_address_space, vm_get_active_pml4, vm_get_physical_in, vm_phys_to_virt,
     vm_switch_address_space, vm_user_range_writable,

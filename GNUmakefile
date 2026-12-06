@@ -14,7 +14,7 @@ PYTHON ?= python3
 RUSTC ?= $(CURDIR)/.toolchain/bin/rustc
 RUST_TARGET = x86_64-unknown-none
 RUST_LIB = $(BUILD_DIR)/rust/libclonk_rust.a
-RUST_SOURCES = $(shell find rust/src -name '*.rs' 2>/dev/null)
+RUST_SOURCES = $(shell find src -name '*.rs' 2>/dev/null)
 RUSTFLAGS = --target $(RUST_TARGET) --crate-type staticlib --edition 2021 \
             -C panic=abort -C opt-level=2 -C code-model=large \
             -C relocation-model=static -C target-feature=-sse,-sse2 \
@@ -51,7 +51,6 @@ LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T linker.lds
 
 C_SOURCES = \
     c/kernel/main.c \
-    c/fs/vfs.c \
     c/fs/fat32.c \
     c/fs/clonkfs.c \
     c/graphics/font.c \
@@ -119,7 +118,7 @@ $(RUST_LIB): $(RUST_SOURCES)
 	    exit 1; \
 	fi
 	mkdir -p $(dir $@)
-	$(RUSTC) $(RUSTFLAGS) -o $@ rust/src/lib.rs
+	$(RUSTC) $(RUSTFLAGS) -o $@ lib.rs
 
 .PHONY: rust-toolchain
 rust-toolchain:
