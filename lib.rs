@@ -28,6 +28,7 @@ fn rust_panic(_info: &PanicInfo) -> ! {
 // Organized module tree.
 pub mod arch;
 pub mod fs;
+pub mod graphics;
 pub mod mm;
 pub mod task;
 pub mod io;
@@ -53,6 +54,9 @@ pub use support::kpanic;
 pub use support::time;
 pub use support::string;
 pub use drivers::blockdev;
+pub use drivers::pci;
+pub use drivers::storage_ramdisk;
 pub use fs::vfs;
 pub use fs::fat32;
 pub use fs::clonkfs;
+pub use graphics::font;
