@@ -53,7 +53,6 @@ C_SOURCES = \
     c/kernel/main.c \
     c/fs/fat32.c \
     c/fs/clonkfs.c \
-    c/drivers/storage/ahci.c \
     c/shell/shell.c
 
 ASM_SOURCES = c/arch/x86_64/isr.s c/arch/x86_64/usermode.s
