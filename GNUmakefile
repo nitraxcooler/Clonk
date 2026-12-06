@@ -52,7 +52,6 @@ LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T linker.lds
 C_SOURCES = \
     c/kernel/main.c \
     c/fs/vfs.c \
-    c/graphics/font.c \
     c/shell/shell.c
 
 ASM_SOURCES = c/arch/x86_64/isr.s c/arch/x86_64/usermode.s
