@@ -1100,7 +1100,7 @@ unsafe fn clonkfs_file_write(fs: *mut ClonkfsFs, inode_id: u32, offset: u64, siz
         if chunk_to_write > room {
             chunk_to_write = room;
         }
-        unsafe { memcpy(chunk.as_mut_ptr() as *mut c_void, buf as *const c_void, chunk_to_write as usize) };
+        unsafe { memcpy(chunk.as_mut_ptr().add(block_offset as usize) as *mut c_void, (buf as *const u8).add(total as usize) as *const c_void, chunk_to_write as usize) };
         if clonkfs_write_block_data(fs, data_block, chunk.as_ptr()) != 0 {
             return VFS_ERR_IO;
         }
