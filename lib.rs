@@ -55,3 +55,4 @@ pub use support::string;
 pub use drivers::blockdev;
 pub use fs::vfs;
 pub use fs::fat32;
+pub use fs::clonkfs;
