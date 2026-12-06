@@ -47,6 +47,10 @@ ifneq ($(findstring clang,$(CC)),)
 CFLAGS += --target=$(TARGET_TRIPLE)
 endif
 
+USER_RUSTFLAGS = --target $(RUST_TARGET) --edition 2021 --crate-type lib \
+                -C panic=abort -C opt-level=2 -C code-model=small \
+                -C relocation-model=static -C target-feature=-sse,-sse2 -C debuginfo=0
+
 LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T linker.lds
 
 C_SOURCES = \
@@ -125,9 +129,9 @@ $(USER_INIT): $(BUILD_DIR)/userspace/init.o c/userspace/linker.lds
 	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds \
 	    $(BUILD_DIR)/userspace/init.o -o $@
 
-$(BUILD_DIR)/userspace/exec-hello.o: c/userspace/exec_hello.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/exec-hello.o: user/exec_hello.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/exec_hello.rs
 
 $(BUILD_DIR)/userspace/exec-exit.o: c/userspace/exec_exit.c c/abi/syscall.h
 	mkdir -p $(dir $@)
