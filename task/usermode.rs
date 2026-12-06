@@ -129,7 +129,7 @@ struct LimineModuleRequest {
 extern "C" {
     static _binary_build_userspace_init_elf_start: u8;
     static _binary_build_userspace_init_elf_end: u8;
-    static limine_module_request: LimineModuleRequest;
+    pub static limine_module_request: LimineModuleRequest;
 
     fn arch_enter_user(entry_point: u64, stack_pointer: u64);
     fn arch_return_to_kernel() -> !;
