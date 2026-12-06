@@ -51,11 +51,11 @@ LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T linker.lds
 
 C_SOURCES = \
 
-ASM_SOURCES = c/arch/x86_64/isr.s c/arch/x86_64/usermode.s
+ASM_SOURCES = arch/isr.s arch/usermode.s
 
 EMBED_OBJS = $(OBJ_DIR)/init_embed.o
 OBJS = $(patsubst c/%.c,$(OBJ_DIR)/%.o,$(C_SOURCES)) \
-       $(patsubst c/%.s,$(OBJ_DIR)/%.o,$(ASM_SOURCES)) \
+       $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SOURCES)) \
        $(EMBED_OBJS)
 DEPS = $(filter-out $(EMBED_OBJS),$(OBJS:.o=.d))
 
@@ -99,7 +99,7 @@ $(OBJ_DIR)/%.o: c/%.c
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(OBJ_DIR)/%.o: c/%.s
+$(OBJ_DIR)/%.o: %.s
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -253,8 +253,8 @@ $(ISO): $(ISO_KERNEL) $(ISO_CONFIG) $(ISO_FATIMG) $(ISO_CLONKFS_ROOT) $(ISO_INIT
 	: > $(ISO_BOOT_DIR)/clonkfs-root.flag
 	: > $(ISO_BOOT_DIR)/fat32-root.flag
 	objcopy -O binary $(KERNEL) $(BUILD_DIR)/clonk.bin
-	/tmp/nasm-profile/bin/nasm -f bin c/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin 2>/dev/null || nasm -f bin c/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin
-	python3 tools/patch_boot_asm.py $(KERNEL) c/boot/stage2.asm $(BUILD_DIR)/stage2.patched.asm
+	/tmp/nasm-profile/bin/nasm -f bin boot/stage1.asm -o $(BUILD_DIR)/stage1.bin 2>/dev/null || nasm -f bin boot/stage1.asm -o $(BUILD_DIR)/stage1.bin
+	python3 tools/patch_boot_asm.py $(KERNEL) boot/stage2.asm $(BUILD_DIR)/stage2.patched.asm
 	/tmp/nasm-profile/bin/nasm -f bin $(BUILD_DIR)/stage2.patched.asm -o $(BUILD_DIR)/stage2.bin 2>/dev/null || nasm -f bin $(BUILD_DIR)/stage2.patched.asm -o $(BUILD_DIR)/stage2.bin
 	dd if=/dev/zero bs=512 count=1761 status=none > $(BUILD_DIR)/boot.img
 	dd if=$(BUILD_DIR)/stage1.bin of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 count=1 seek=0 status=none
