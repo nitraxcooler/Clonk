@@ -118,14 +118,15 @@ $(RUST_LIB): $(RUST_SOURCES)
 rust-toolchain:
 	tools/setup-rust-toolchain.sh
 
-$(BUILD_DIR)/userspace/init.o: user/init.c user/abi/syscall.h
+$(BUILD_DIR)/userspace/init.o: user/init.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) -C opt-level=z --emit obj -o $@ user/init.rs
 
 $(USER_INIT): $(BUILD_DIR)/userspace/init.o user/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T user/linker.lds \
-	    $(BUILD_DIR)/userspace/init.o -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T user/linker.lds \
+	    $(BUILD_DIR)/userspace/init.o $(USER_CORE_LIB) -o $@
+	strip $@
 
 $(BUILD_DIR)/userspace/exec-hello.o: user/exec_hello.rs user/sys.rs
 	mkdir -p $(dir $@)
