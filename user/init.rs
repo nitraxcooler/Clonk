@@ -1400,52 +1400,45 @@ unsafe fn remove_tree(path: *const u8) -> i64 {
     if !path_is_directory(path) {
         return fs_unlink(path);
     }
-    let descriptor = fs_open(path, FS_OPEN_READ);
-    if descriptor <= 0 {
-        return descriptor;
-    }
-    let mut names = [[0u8; FS_DIRENT_NAME_MAX + 1]; MAX_REMOVE_ENTRIES];
-    let mut count = 0;
-    let mut result: i64 = 0;
     loop {
+        let fd = fs_open(path, FS_OPEN_READ);
+        if fd <= 0 {
+            return fd;
+        }
         let mut entry: ClonkFsDirent = core::mem::zeroed();
-        let rc = fs_readdir(descriptor as u64, &mut entry);
-        if rc == 0 {
+        let mut name = [0u8; FS_DIRENT_NAME_MAX + 1];
+        let mut found = false;
+        loop {
+            let rc = fs_readdir(fd as u64, &mut entry);
+            if rc == 0 {
+                break;
+            }
+            if rc < 0 || rc != 1 {
+                fs_close(fd as u64);
+                return if rc < 0 { rc } else { FS_ERR_OPERATION };
+            }
+            let mut name_length = text_length(entry.name.as_ptr());
+            if name_length >= name.len() {
+                name_length = name.len() - 1;
+            }
+            let nm = core::slice::from_raw_parts(entry.name.as_ptr(), name_length);
+            if nm == b"." || nm == b".." {
+                continue;
+            }
+            for i in 0..name_length {
+                name[i] = entry.name[i];
+            }
+            name[name_length] = 0;
+            found = true;
             break;
         }
-        if rc < 0 || rc != 1 || entry.name[0] == 0 {
-            result = if rc < 0 { rc } else { FS_ERR_OPERATION };
+        fs_close(fd as u64);
+        if !found {
             break;
         }
-        let mut name_length = text_length(entry.name.as_ptr());
-        if name_length >= names[0].len() {
-            name_length = names[0].len() - 1;
-        }
-        if strings_equal(entry.name.as_ptr(), name_length, b".\0".as_ptr())
-            || strings_equal(entry.name.as_ptr(), name_length, b"..\0".as_ptr())
-        {
-            continue;
-        }
-        if count == MAX_REMOVE_ENTRIES {
-            result = FS_ERR_LIMIT;
-            break;
-        }
-        for i in 0..name_length {
-            names[count][i] = entry.name[i];
-        }
-        names[count][name_length] = 0;
-        count += 1;
-    }
-    if fs_close(descriptor as u64) != 0 {
-        result = FS_ERR_BAD_HANDLE;
-    }
-    if result != 0 {
-        return result;
-    }
-    for i in 0..count {
         let mut child = [0u8; FS_MAX_PATH];
         let prefix_length = text_length(path);
-        let name_length = text_length(names[i].as_ptr());
+        let name_length = text_length(name.as_ptr());
         if prefix_length + 1 + name_length + 1 > child.len() {
             return FS_ERR_PATH;
         }
@@ -1459,11 +1452,12 @@ unsafe fn remove_tree(path: *const u8) -> i64 {
             at += 1;
         }
         for j in 0..name_length {
-            child[at] = names[i][j];
+            child[at] = name[j];
             at += 1;
         }
         child[at] = 0;
-        result = remove_tree(child.as_ptr());
+        let result = remove_tree(child.as_ptr());
+        let _ = core::hint::black_box(child);
         if result != 0 {
             return result;
         }

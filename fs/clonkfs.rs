@@ -217,9 +217,9 @@ pub unsafe extern "C" fn clonkfs_format(dev: *mut BlockDevice) -> i32 {
         unsafe {
             memset(root_entry_buf.as_mut_ptr() as *mut c_void, 0, 512);
             let dot_entry: *mut u8 = root_entry_buf.as_mut_ptr() as *mut u8;
-            clonkfs_fill_directory_entry(dot_entry, clonkfs_cstr(b"."), root_inode_id, CLONKFS_TYPE_DIR);
+            clonkfs_fill_directory_entry(dot_entry, clonkfs_cstr(b".\0"), root_inode_id, CLONKFS_TYPE_DIR);
             let dotdot_entry: *mut u8 = root_entry_buf.as_mut_ptr().add(40) as *mut u8;
-            clonkfs_fill_directory_entry(dotdot_entry, clonkfs_cstr(b".."), root_inode_id, CLONKFS_TYPE_DIR);
+            clonkfs_fill_directory_entry(dotdot_entry, clonkfs_cstr(b"..\0"), root_inode_id, CLONKFS_TYPE_DIR);
         }
         if blockdev_write_sectors(dev, data_region_block as u64, 1, root_entry_buf.as_mut_ptr() as *const u8) != 0 {
             return -1;
@@ -624,10 +624,10 @@ unsafe fn clonkfs_name_valid(name: *const c_char) -> i32 {
     if len == 0 {
         return 0;
     }
-    if clonkfs_cstr_eq(name, clonkfs_cstr(b".")) == 1 {
+    if clonkfs_cstr_eq(name, clonkfs_cstr(b".\0")) == 1 {
         return 0;
     }
-    if clonkfs_cstr_eq(name, clonkfs_cstr(b"..")) == 1 {
+    if clonkfs_cstr_eq(name, clonkfs_cstr(b"..\0")) == 1 {
         return 0;
     }
     let mut i: usize = 0;
@@ -1184,9 +1184,9 @@ unsafe fn clonkfs_allocate_directory(fs: *mut ClonkfsFs, parent_inode_id: u32, n
     let mut dirbuf: [u8; 512] = [0u8; 512];
     unsafe { memset(dirbuf.as_mut_ptr() as *mut c_void, 0, 512) };
     let dot_entry: *mut u8 = dirbuf.as_mut_ptr() as *mut u8;
-    unsafe { clonkfs_fill_directory_entry(dot_entry, clonkfs_cstr(b"."), inode_num, CLONKFS_TYPE_DIR) };
+    unsafe { clonkfs_fill_directory_entry(dot_entry, clonkfs_cstr(b".\0"), inode_num, CLONKFS_TYPE_DIR) };
     let dotdot_entry: *mut u8 = dirbuf.as_mut_ptr().add(40) as *mut u8;
-    unsafe { clonkfs_fill_directory_entry(dotdot_entry, clonkfs_cstr(b".."), parent_inode_id, CLONKFS_TYPE_DIR) };
+    unsafe { clonkfs_fill_directory_entry(dotdot_entry, clonkfs_cstr(b"..\0"), parent_inode_id, CLONKFS_TYPE_DIR) };
     if clonkfs_write_block_data(fs, block as u32, dirbuf.as_ptr()) != 0 {
         return VFS_ERR_IO;
     }
@@ -1272,7 +1272,7 @@ unsafe fn clonkfs_remove_directory_if_empty(fs: *mut ClonkfsFs, inode_id: u32) -
         let e = buf.as_ptr().add((i * 40) as usize) as *const u8;
         let valid: u8 = clonkfs_dir_valid(e);
         if valid == 1 {
-            if clonkfs_dir_name_eq(e, clonkfs_cstr(b".")) == 0 || clonkfs_dir_name_eq(e, clonkfs_cstr(b"..")) == 0 {
+            if clonkfs_dir_name_eq(e, clonkfs_cstr(b".\0")) == 0 || clonkfs_dir_name_eq(e, clonkfs_cstr(b"..\0")) == 0 {
                 i += 1;
                 continue;
             }
@@ -1355,7 +1355,7 @@ unsafe fn clonkfs_resolve_parent(fs: *mut ClonkfsFs, path: *const c_char, parent
     if fs.is_null() || path.is_null() || parent_inode.is_null() || name.is_null() || name_size == 0 {
         return VFS_ERR_INVALID;
     }
-    if clonkfs_cstr_eq(path, clonkfs_cstr(b"/")) == 1 {
+    if clonkfs_cstr_eq(path, clonkfs_cstr(b"/\0")) == 1 {
         unsafe { core::ptr::write(parent_inode, clonkfs_sb_u32(fs, CLONKFS_SB_ROOT_INODE)) };
         unsafe { core::ptr::write(name, 0) };
         return 0;
@@ -1366,12 +1366,12 @@ unsafe fn clonkfs_resolve_parent(fs: *mut ClonkfsFs, path: *const c_char, parent
         return VFS_ERR_INVALID;
     }
     let parent: *const c_char = if unsafe { *parent_path.as_ptr() } == 0 {
-        clonkfs_cstr(b"/")
+        clonkfs_cstr(b"/\0")
     } else {
         parent_path.as_ptr() as *const c_char
     };
     let mut resolved: u32 = clonkfs_sb_u32(fs, CLONKFS_SB_ROOT_INODE);
-    if clonkfs_cstr_eq(parent, clonkfs_cstr(b"/")) == 1 {
+    if clonkfs_cstr_eq(parent, clonkfs_cstr(b"/\0")) == 1 {
         unsafe { core::ptr::write(parent_inode, resolved) };
     } else {
         let mut p: *const c_char = unsafe { parent.add(1) };
@@ -1418,7 +1418,7 @@ unsafe fn clonkfs_path_split(path: *const c_char, parent_path: *mut u8, parent_s
         if name_size < 2 {
             return -1;
         }
-        if unsafe { *path } == 0 || clonkfs_cstr_eq(path, clonkfs_cstr(b"/")) == 1 {
+        if unsafe { *path } == 0 || clonkfs_cstr_eq(path, clonkfs_cstr(b"/\0")) == 1 {
             unsafe { *(name.add(0)) = 0 };
             unsafe { *(parent_path.add(0)) = b'/' };
             unsafe { *(parent_path.add(1)) = 0 };
