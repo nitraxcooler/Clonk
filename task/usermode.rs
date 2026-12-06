@@ -93,37 +93,38 @@ struct VfsFile {
 }
 
 #[repr(C)]
-struct LimineFile {
-    revision: u64,
-    address: *mut c_void,
-    size: u64,
-    path: *mut c_char,
-    string: *mut c_char,
-    media_type: u32,
-    unused: u32,
-    tftp_ip: u32,
-    tftp_port: u32,
-    partition_index: u32,
-    mbr_disk_id: u32,
-    gpt_disk_uuid: *mut c_void,
-    gpt_part_uuid: *mut c_void,
-    part_uuid: *mut c_void,
+#[repr(C)]
+pub struct LimineFile {
+    pub revision: u64,
+    pub address: *mut c_void,
+    pub size: u64,
+    pub path: *mut c_char,
+    pub string: *mut c_char,
+    pub media_type: u32,
+    pub unused: u32,
+    pub tftp_ip: u32,
+    pub tftp_port: u32,
+    pub partition_index: u32,
+    pub mbr_disk_id: u32,
+    pub gpt_disk_uuid: *mut c_void,
+    pub gpt_part_uuid: *mut c_void,
+    pub part_uuid: *mut c_void,
 }
 
 #[repr(C)]
-struct LimineModuleResponse {
-    revision: u64,
-    module_count: u64,
-    modules: *mut *mut LimineFile,
+pub struct LimineModuleResponse {
+    pub revision: u64,
+    pub module_count: u64,
+    pub modules: *mut *mut LimineFile,
 }
 
 #[repr(C)]
-struct LimineModuleRequest {
-    id: [u64; 4],
-    revision: u64,
-    response: *mut LimineModuleResponse,
-    internal_module_count: u64,
-    internal_modules: *mut *mut LimineFile,
+pub struct LimineModuleRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: *mut LimineModuleResponse,
+    pub internal_module_count: u64,
+    pub internal_modules: *mut *mut LimineFile,
 }
 
 extern "C" {

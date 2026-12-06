@@ -55,7 +55,6 @@ C_SOURCES = \
     c/fs/fat32.c \
     c/fs/clonkfs.c \
     c/graphics/font.c \
-    c/drivers/storage/ramdisk.c \
     c/drivers/storage/ahci.c \
     c/shell/shell.c
 
