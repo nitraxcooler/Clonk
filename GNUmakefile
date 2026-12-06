@@ -14,7 +14,7 @@ PYTHON ?= python3
 RUSTC ?= $(CURDIR)/.toolchain/bin/rustc
 RUST_TARGET = x86_64-unknown-none
 RUST_LIB = $(BUILD_DIR)/rust/libclonk_rust.a
-RUST_SOURCES = $(shell find src -name '*.rs' 2>/dev/null)
+RUST_SOURCES = $(shell find arch drivers mm task io support -name '*.rs' 2>/dev/null) lib.rs
 RUSTFLAGS = --target $(RUST_TARGET) --crate-type staticlib --edition 2021 \
             -C panic=abort -C opt-level=2 -C code-model=large \
             -C relocation-model=static -C target-feature=-sse,-sse2 \
@@ -58,7 +58,6 @@ C_SOURCES = \
     c/drivers/storage/ramdisk.c \
     c/drivers/storage/ahci.c \
     c/drivers/pci/pci.c \
-    c/kernel/blockdev.c \
     c/shell/shell.c
 
 ASM_SOURCES = c/arch/x86_64/isr.s c/arch/x86_64/usermode.s

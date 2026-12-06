@@ -16,8 +16,10 @@ fn rust_panic(_info: &PanicInfo) -> ! {
     }
 }
 
-// Organized module tree (modules that compile cleanly).
+// Organized module tree.
 pub mod arch;
+pub mod drivers;
+pub mod fs;
 pub mod mm;
 pub mod task;
 pub mod io;
@@ -26,6 +28,7 @@ pub mod support;
 // Flat re-exports keep existing `crate::<module>::...` paths stable.
 pub use arch::gdt;
 pub use arch::idt;
+pub use drivers::blockdev;
 pub use mm::mem;
 pub use mm::pmm;
 pub use mm::vmm;
