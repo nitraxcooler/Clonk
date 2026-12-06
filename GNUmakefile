@@ -51,6 +51,8 @@ USER_RUSTFLAGS = --target $(RUST_TARGET) --edition 2021 --crate-type lib \
                 -C panic=abort -C opt-level=2 -C code-model=small \
                 -C relocation-model=static -C target-feature=-sse,-sse2 -C debuginfo=0
 
+USER_CORE_LIB = $(firstword $(wildcard $(CURDIR)/.toolchain/lib/rustlib/$(RUST_TARGET)/lib/libcore-*.rlib))
+
 LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T linker.lds
 
 C_SOURCES = \
@@ -141,51 +143,49 @@ $(BUILD_DIR)/userspace/cwd-test.o: user/cwd_test.rs user/sys.rs
 	mkdir -p $(dir $@)
 	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/cwd_test.rs
 
-$(BUILD_DIR)/userspace/argv-test.o: c/userspace/argv_test.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/argv-test.o: user/argv_test.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/argv_test.rs
 
 $(BUILD_DIR)/userspace/idle-test.o: user/idle_test.rs user/sys.rs
 	mkdir -p $(dir $@)
 	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/idle_test.rs
 
-$(BUILD_DIR)/userspace/input-test.o: c/userspace/input_test.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/input-test.o: user/input_test.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) --emit obj -o $@ user/input_test.rs
 
 $(USER_EXEC_HELLO): $(BUILD_DIR)/userspace/exec-hello.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(USER_EXEC_EXIT): $(BUILD_DIR)/userspace/exec-exit.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(USER_CWD_TEST): $(BUILD_DIR)/userspace/cwd-test.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(USER_ARGV_TEST): $(BUILD_DIR)/userspace/argv-test.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(USER_IDLE_TEST): $(BUILD_DIR)/userspace/idle-test.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(USER_INPUT_TEST): $(BUILD_DIR)/userspace/input-test.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
 
-$(BUILD_DIR)/userspace/sched-a.o: c/userspace/sched_test.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/sched-a.o: user/sched_test.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) \
-	    -DSCHED_LABEL=65 -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) --cfg 'sched_label="65"' --emit obj -o $@ user/sched_test.rs
 
-$(BUILD_DIR)/userspace/sched-b.o: c/userspace/sched_test.c c/abi/syscall.h
+$(BUILD_DIR)/userspace/sched-b.o: user/sched_test.rs user/sys.rs
 	mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(if $(findstring clang,$(CC)),--target=$(TARGET_TRIPLE)) \
-	    -DSCHED_LABEL=66 -c $< -o $@
+	$(RUSTC) $(USER_RUSTFLAGS) --cfg 'sched_label="66"' --emit obj -o $@ user/sched_test.rs
 
 $(BUILD_DIR)/userspace/sched-fault.o: user/sched_fault.rs user/sys.rs
 	mkdir -p $(dir $@)
@@ -193,15 +193,15 @@ $(BUILD_DIR)/userspace/sched-fault.o: user/sched_fault.rs user/sys.rs
 
 $(USER_SCHED_A): $(BUILD_DIR)/userspace/sched-a.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(USER_SCHED_B): $(BUILD_DIR)/userspace/sched-b.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(USER_SCHED_FAULT): $(BUILD_DIR)/userspace/sched-fault.o c/userspace/linker.lds
 	mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -no-pie -T c/userspace/linker.lds $< -o $@
+	$(LD) -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T c/userspace/linker.lds $< $(USER_CORE_LIB) -o $@
 
 $(OBJ_DIR)/init_embed.o: $(USER_INIT)
 	@mkdir -p $(dir $@)
@@ -223,7 +223,7 @@ $(ISO_KERNEL): $(KERNEL)
 
 $(FATIMG): $(FATIMG_SRC) $(FATIMG_PROGRAM_FILES)
 	@mkdir -p $(BUILD_DIR)
-	$(PYTHON) $(FATIMG_SRC) $(FATIMG_PROGRAMS)
+	$(PYTHON) $(FATIMG_SRC) --sectors 8192 $(FATIMG_PROGRAMS)
 
 $(CLONKFS_IMG): $(CLONKFS_IMG_SRC)
 	@mkdir -p $(BUILD_DIR)
