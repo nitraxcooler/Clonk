@@ -315,12 +315,14 @@ pub unsafe extern "C" fn keyboard_handler() {
 
     let mut target_tty: u32 = 0;
     if keyboard_function_key(code, &mut target_tty) {
-        if target_tty != tty_active_index() {
-            tty_switch(target_tty);
-            keyboard_serial_write(b"TTY: switched to tty\0".as_ptr() as *const c_char);
-            keyboard_serial_decimal(target_tty + 1);
-            keyboard_serial_write(b"\n\0".as_ptr() as *const c_char);
+        if target_tty == tty_active_index() {
+            irq_restore(flags);
+            return;
         }
+        tty_switch(target_tty);
+        keyboard_serial_write(b"TTY: switched to tty\0".as_ptr() as *const c_char);
+        keyboard_serial_decimal(target_tty + 1);
+        keyboard_serial_write(b"\n\0".as_ptr() as *const c_char);
         if user_mode_active() && target_tty != VT_USER {
             // Hand off to the kernel shell on the newly focused tty.
             // Request termination from IRQ context; the next timer/syscall
