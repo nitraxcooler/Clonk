@@ -50,7 +50,6 @@ endif
 LDFLAGS = -m elf_x86_64 -nostdlib -static -no-pie --gc-sections -T linker.lds
 
 C_SOURCES = \
-    c/kernel/main.c \
 
 ASM_SOURCES = c/arch/x86_64/isr.s c/arch/x86_64/usermode.s
 
@@ -257,14 +256,14 @@ $(ISO): $(ISO_KERNEL) $(ISO_CONFIG) $(ISO_FATIMG) $(ISO_CLONKFS_ROOT) $(ISO_INIT
 	/tmp/nasm-profile/bin/nasm -f bin c/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin 2>/dev/null || nasm -f bin c/boot/stage1.asm -o $(BUILD_DIR)/stage1.bin
 	python3 tools/patch_boot_asm.py $(KERNEL) c/boot/stage2.asm $(BUILD_DIR)/stage2.patched.asm
 	/tmp/nasm-profile/bin/nasm -f bin $(BUILD_DIR)/stage2.patched.asm -o $(BUILD_DIR)/stage2.bin 2>/dev/null || nasm -f bin $(BUILD_DIR)/stage2.patched.asm -o $(BUILD_DIR)/stage2.bin
-	dd if=/dev/zero bs=512 count=1680 status=none > $(BUILD_DIR)/boot.img
+	dd if=/dev/zero bs=512 count=1761 status=none > $(BUILD_DIR)/boot.img
 	dd if=$(BUILD_DIR)/stage1.bin of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 count=1 seek=0 status=none
 	dd if=$(BUILD_DIR)/stage2.bin of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 seek=1 status=none
 	dd if=$(BUILD_DIR)/clonk.bin  of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 seek=17 status=none
-	dd if=$(CLONKFS_IMG)          of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 seek=656 status=none
+	dd if=$(CLONKFS_IMG)          of=$(BUILD_DIR)/boot.img conv=notrunc bs=512 seek=737 status=none
 	cp $(BUILD_DIR)/boot.img $(ISO_BOOT_DIR)/boot.img
 	xorriso -as mkisofs -b boot/boot.img \
-	    -no-emul-boot -boot-load-size 1680  \
+	    -no-emul-boot -boot-load-size 1761  \
 	    $(ISO_STAGE_DIR) -o $@
 
 

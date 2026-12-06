@@ -4,9 +4,9 @@
 
 %define STAGE2_SECTORS  16
 %define KERNEL_LBA      17
-%define KERNEL_SECTORS  639
+%define KERNEL_SECTORS  720
 %define KERNEL_DST      0x200000
-%define CLONKFS_LBA     656
+%define CLONKFS_LBA     737
 %define CLONKFS_SECTORS 1024
 %define CLONKFS_DST     0x300000
 %define BOOTINFO_PHYS   0x6000

@@ -23,6 +23,7 @@ pub mod fs;
 pub mod mm;
 pub mod task;
 pub mod io;
+pub mod kernel;
 pub mod shell;
 pub mod support;
 
