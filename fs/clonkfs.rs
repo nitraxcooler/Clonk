@@ -857,7 +857,7 @@ unsafe fn clonkfs_dir_remove_entry(fs: *mut ClonkfsFs, inode_id: u32, name: *con
         let e = buf.as_ptr().add((i * 40) as usize) as *const u8;
         let valid: u8 = clonkfs_dir_valid(e);
         if valid != 0 && clonkfs_dir_name_eq(e, name) == 0 {
-            unsafe { memset(buf.as_mut_ptr() as *mut c_void, 0, 40) };
+            unsafe { memset(buf.as_mut_ptr().add(i as usize * 40) as *mut c_void, 0, 40) };
             if clonkfs_write_block_data(fs, first_block, buf.as_ptr()) != 0 {
                 return -1;
             }
