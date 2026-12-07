@@ -792,7 +792,7 @@ unsafe fn clonkfs_dir_write_entry(fs: *mut ClonkfsFs, inode_id: u32, entry: *con
     if slot == CLONKFS_DIR_SLOTS {
         return -1;
     }
-    unsafe { memcpy(buf.as_mut_ptr() as *mut c_void, entry as *const c_void, 40) };
+    unsafe { memcpy(buf.as_mut_ptr().add(slot as usize * 40) as *mut c_void, entry as *const c_void, 40) };
     if clonkfs_write_block_data(fs, data_block, buf.as_ptr()) != 0 {
         return -1;
     }
@@ -902,6 +902,7 @@ unsafe fn clonkfs_allocate_new_inode(fs: *mut ClonkfsFs, parent_inode: u32, ty: 
         return -1;
     }
     if clonkfs_write_inode_bytes(fs, new_inode_id as u32, inode_buf) != 0 {
+        clonkfs_mark_inode_free(fs, new_inode_id as u32);
         return -1;
     }
     unsafe { core::ptr::write(inode_id_out, new_inode_id as u32) };
@@ -1153,6 +1154,26 @@ unsafe fn clonkfs_file_truncate(fs: *mut ClonkfsFs, inode_id: u32, target_size: 
     return 0;
 }
 
+
+unsafe fn clonkfs_discard_new_inode(fs: *mut ClonkfsFs, inode_id: u32, extra_block: u32) {
+    if extra_block != 0 {
+        clonkfs_mark_data_block_free(fs, extra_block);
+    }
+    let mut inode: [u8; CLONKFS_INODE_BYTES] = [0u8; CLONKFS_INODE_BYTES];
+    if clonkfs_read_inode_bytes(fs, inode_id, inode.as_mut_ptr() as *mut u8) == 0 {
+        let inode_buf = inode.as_mut_ptr() as *mut u8;
+        let mut i: u32 = 0;
+        while i < CLONKFS_DIRECT_BLOCKS as u32 {
+            let db = clonkfs_inode_u32(inode_buf, CLONKFS_INODE_DIRECT_0 + (i as usize * 4));
+            if db != 0 && db != extra_block {
+                clonkfs_mark_data_block_free(fs, db);
+            }
+            i += 1;
+        }
+    }
+    clonkfs_mark_inode_free(fs, inode_id);
+}
+
 unsafe fn clonkfs_allocate_directory(fs: *mut ClonkfsFs, parent_inode_id: u32, name: *const c_char, new_inode_id: *mut u32) -> i32 {
     if fs.is_null() || name.is_null() || clonkfs_name_valid(name) == 0 {
         return VFS_ERR_INVALID;
@@ -1168,17 +1189,20 @@ unsafe fn clonkfs_allocate_directory(fs: *mut ClonkfsFs, parent_inode_id: u32, n
     let inode_num: u32 = inode_id_local;
     let block: i32 = clonkfs_get_free_data_block(fs);
     if block < 0 {
+        clonkfs_discard_new_inode(fs, inode_num, 0);
         return VFS_ERR_NO_SPACE;
     }
     clonkfs_mark_data_block_used(fs, block as u32);
     let mut inode: [u8; CLONKFS_INODE_BYTES] = [0u8; CLONKFS_INODE_BYTES];
     if clonkfs_read_inode_bytes(fs, inode_num, inode.as_mut_ptr() as *mut u8) != 0 {
+        clonkfs_discard_new_inode(fs, inode_num, block as u32);
         return VFS_ERR_IO;
     }
     let inode_buf = inode.as_mut_ptr() as *mut u8;
     clonkfs_inode_set_u32(inode_buf, CLONKFS_INODE_DIRECT_0, block as u32);
     clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, (2 * 40) as u64);
     if clonkfs_write_inode_bytes(fs, inode_num, inode.as_mut_ptr() as *const u8) != 0 {
+        clonkfs_discard_new_inode(fs, inode_num, block as u32);
         return VFS_ERR_IO;
     }
     let mut dirbuf: [u8; 512] = [0u8; 512];
@@ -1188,12 +1212,14 @@ unsafe fn clonkfs_allocate_directory(fs: *mut ClonkfsFs, parent_inode_id: u32, n
     let dotdot_entry: *mut u8 = dirbuf.as_mut_ptr().add(40) as *mut u8;
     unsafe { clonkfs_fill_directory_entry(dotdot_entry, clonkfs_cstr(b"..\0"), parent_inode_id, CLONKFS_TYPE_DIR) };
     if clonkfs_write_block_data(fs, block as u32, dirbuf.as_ptr()) != 0 {
+        clonkfs_discard_new_inode(fs, inode_num, block as u32);
         return VFS_ERR_IO;
     }
     let mut entry = [0u8; 40];
     unsafe { memset(entry.as_mut_ptr() as *mut c_void, 0, 40) };
     unsafe { clonkfs_fill_directory_entry(entry.as_mut_ptr() as *mut u8, name, inode_num, CLONKFS_TYPE_DIR) };
     if clonkfs_dir_write_entry(fs, parent_inode_id, entry.as_ptr() as *const u8) != 0 {
+        clonkfs_discard_new_inode(fs, inode_num, block as u32);
         return VFS_ERR_IO;
     }
     if !new_inode_id.is_null() {
@@ -1219,6 +1245,7 @@ unsafe fn clonkfs_create_file(fs: *mut ClonkfsFs, parent_inode_id: u32, name: *c
     unsafe { memset(entry.as_mut_ptr() as *mut c_void, 0, 40) };
     unsafe { clonkfs_fill_directory_entry(entry.as_mut_ptr() as *mut u8, name, inode_num, CLONKFS_TYPE_FILE) };
     if clonkfs_dir_write_entry(fs, parent_inode_id, entry.as_ptr() as *const u8) != 0 {
+        clonkfs_discard_new_inode(fs, inode_num, 0);
         return VFS_ERR_IO;
     }
     if !new_inode_id.is_null() {
