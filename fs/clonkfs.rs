@@ -235,6 +235,83 @@ pub unsafe extern "C" fn clonkfs_format(dev: *mut BlockDevice) -> i32 {
     }
 }
 
+unsafe fn clonkfs_repair_bitmaps(fs: *mut ClonkfsFs) {
+    let inode_blocks = clonkfs_sb_u32(fs, CLONKFS_SB_INODE_BITMAP_BLOCKS);
+    let data_blocks = clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCKS);
+    let inode_count = clonkfs_sb_u32(fs, CLONKFS_SB_INODE_COUNT);
+    let total = clonkfs_sb_u32(fs, CLONKFS_SB_TOTAL_BLOCKS);
+    let region = clonkfs_sb_u32(fs, CLONKFS_SB_DATA_REGION_BLOCK);
+    if inode_blocks == 0 || data_blocks == 0 || total <= region {
+        return;
+    }
+    let inode_bytes = (inode_blocks * CLONKFS_BLOCK_SIZE_512) as usize;
+    let data_bytes = (data_blocks * CLONKFS_BLOCK_SIZE_512) as usize;
+    let exp_i = kmalloc(inode_bytes) as *mut u8;
+    let exp_d = kmalloc(data_bytes) as *mut u8;
+    if exp_i.is_null() || exp_d.is_null() {
+        if !exp_i.is_null() { kfree(exp_i as *mut c_void); }
+        if !exp_d.is_null() { kfree(exp_d as *mut c_void); }
+        return;
+    }
+    unsafe { memset(exp_i as *mut c_void, 0, inode_bytes) };
+    unsafe { memset(exp_d as *mut c_void, 0, data_bytes) };
+    clonkfs_set_bit(exp_i, 0);
+    let mut mark = |blk: u32| {
+        if blk >= region && blk < total {
+            clonkfs_set_bit(exp_d, blk - region);
+        }
+    };
+    let mut id: u32 = 1;
+    while id < inode_count {
+        let mut ino = [0u8; CLONKFS_INODE_BYTES];
+        if clonkfs_read_inode_bytes(fs, id, ino.as_mut_ptr()) == 0
+            && (clonkfs_inode_u32(ino.as_mut_ptr(), CLONKFS_INODE_FLAGS) & CLONKFS_FLAG_ALLOCATED) != 0
+        {
+            clonkfs_set_bit(exp_i, id);
+            let mut i = 0;
+            while i < CLONKFS_DIRECT_BLOCKS {
+                mark(clonkfs_inode_u32(ino.as_mut_ptr(), CLONKFS_INODE_DIRECT_0 + i * 4));
+                i += 1;
+            }
+            let ind = clonkfs_inode_u32(ino.as_mut_ptr(), CLONKFS_INODE_INDIRECT);
+            if ind >= region && ind < total {
+                mark(ind);
+                let mut ib = [0u8; 512];
+                if clonkfs_read_block_data(fs, ind, ib.as_mut_ptr()) == 0 {
+                    let mut e: u32 = 0;
+                    while e < CLONKFS_INDIRECT_ENTRIES {
+                        mark(clonkfs_read_u32(ib.as_ptr(), e as usize * 4));
+                        e += 1;
+                    }
+                }
+            }
+        }
+        id += 1;
+    }
+    let cur_i = (*fs).inode_bitmap;
+    let cur_d = (*fs).data_bitmap;
+    let mut diff = false;
+    let mut k = 0;
+    while k < inode_bytes {
+        if unsafe { *cur_i.add(k) } != unsafe { *exp_i.add(k) } { diff = true; break; }
+        k += 1;
+    }
+    if !diff {
+        k = 0;
+        while k < data_bytes {
+            if unsafe { *cur_d.add(k) } != unsafe { *exp_d.add(k) } { diff = true; break; }
+            k += 1;
+        }
+    }
+    if diff {
+        unsafe { memcpy(cur_i as *mut c_void, exp_i as *const c_void, inode_bytes) };
+        unsafe { memcpy(cur_d as *mut c_void, exp_d as *const c_void, data_bytes) };
+        clonkfs_bitmap_sync(fs);
+    }
+    kfree(exp_i as *mut c_void);
+    kfree(exp_d as *mut c_void);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn clonkfs_mount(dev: *mut BlockDevice, fs: *mut ClonkfsFs) -> i32 {
     if dev.is_null() || fs.is_null() {
@@ -274,6 +351,7 @@ pub unsafe extern "C" fn clonkfs_mount(dev: *mut BlockDevice, fs: *mut ClonkfsFs
     if blockdev_read_sectors(dev, clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCK) as u64, clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCKS), f.data_bitmap) != 0 {
         return -1;
     }
+    clonkfs_repair_bitmaps(fs);
     f.valid = 1;
     0
 }
