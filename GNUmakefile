@@ -222,9 +222,9 @@ $(FATIMG): $(FATIMG_SRC) $(FATIMG_PROGRAM_FILES)
 	@mkdir -p $(BUILD_DIR)
 	$(PYTHON) $(FATIMG_SRC) --sectors 8192 $(FATIMG_PROGRAMS)
 
-$(CLONKFS_IMG): $(CLONKFS_IMG_SRC)
+$(CLONKFS_IMG): $(CLONKFS_IMG_SRC) $(USER_EXEC_HELLO) $(USER_EXEC_EXIT)
 	@mkdir -p $(BUILD_DIR)
-	$(PYTHON) $(CLONKFS_IMG_SRC) --output $@ --sectors 1024
+	$(PYTHON) $(CLONKFS_IMG_SRC) --output $@ --sectors 1024 --hello-elf $(USER_EXEC_HELLO) --exit-elf $(USER_EXEC_EXIT)
 
 clonkfs-image: $(CLONKFS_IMG)
 

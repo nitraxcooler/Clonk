@@ -42,7 +42,7 @@ def set_bitmap(bitmap, bit_index):
     bitmap[byte_index] |= (1 << bit)
 
 
-def make_image(path, sectors=4096):
+def make_image(path, sectors=4096, programs=None):
     if sectors < 1024:
         raise ValueError('clonkfs image is too small')
 
@@ -202,6 +202,33 @@ def make_image(path, sectors=4096):
     inode_table[(7 - 1) * INODE_SIZE:7 * INODE_SIZE] = check_inode
     image[tests_block * SECTOR:(tests_block + 1) * SECTOR] = tests_data
 
+    def embed_program(inode_id, data):
+        nblocks = (len(data) + SECTOR - 1) // SECTOR
+        inode = bytearray(inode_table[(inode_id - 1) * INODE_SIZE:inode_id * INODE_SIZE])
+        blocks = []
+        for i in range(nblocks):
+            b = alloc_data_block()
+            blocks.append(b)
+            chunk = data[i * SECTOR:(i + 1) * SECTOR]
+            image[b * SECTOR:b * SECTOR + len(chunk)] = chunk
+        for i, b in enumerate(blocks[:12]):
+            struct.pack_into('<I', inode, 24 + i * 4, b)
+        if nblocks > 12:
+            ib = alloc_data_block()
+            struct.pack_into('<I', inode, 72, ib)
+            ind = bytearray(SECTOR)
+            for i, b in enumerate(blocks[12:]):
+                struct.pack_into('<I', ind, i * 4, b)
+            image[ib * SECTOR:(ib + 1) * SECTOR] = ind
+        struct.pack_into('<Q', inode, 16, len(data))
+        inode_table[(inode_id - 1) * INODE_SIZE:inode_id * INODE_SIZE] = inode
+
+    if programs:
+        if 'HELLO.ELF' in programs:
+            embed_program(3, programs['HELLO.ELF'])
+        if 'EXIT.ELF' in programs:
+            embed_program(4, programs['EXIT.ELF'])
+
     # Write bitmap and inode table to image
     image[SECTOR:SECTOR + (inode_bitmap_blocks * SECTOR)] = inode_bitmap
     image[(1 + inode_bitmap_blocks) * SECTOR:(1 + inode_bitmap_blocks + data_bitmap_blocks) * SECTOR] = data_bitmap
@@ -227,5 +254,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Create a ClonkFS boot image')
     parser.add_argument('--output', default='build/clonkfs.img')
     parser.add_argument('--sectors', type=int, default=4096)
+    parser.add_argument('--hello-elf', default=None)
+    parser.add_argument('--exit-elf', default=None)
     args = parser.parse_args()
-    make_image(args.output, args.sectors)
+    programs = {}
+    if args.hello_elf:
+        with open(args.hello_elf, 'rb') as fp:
+            programs['HELLO.ELF'] = fp.read()
+    if args.exit_elf:
+        with open(args.exit_elf, 'rb') as fp:
+            programs['EXIT.ELF'] = fp.read()
+    make_image(args.output, args.sectors, programs)
