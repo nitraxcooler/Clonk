@@ -1069,7 +1069,7 @@ unsafe fn clonkfs_verify_metadata_checksums(fs: *mut ClonkfsFs) -> i32 {
     return 0;
 }
 
-unsafe fn clonkfs_file_read(fs: *mut ClonkfsFs, inode_id: u32, offset: u64, size: u64, buf: *mut c_void, got: *mut u64) -> i32 {
+unsafe fn clonkfs_file_read(fs: *mut ClonkfsFs, inode_id: u32, offset: u64, mut size: u64, buf: *mut c_void, got: *mut u64) -> i32 {
     if fs.is_null() || buf.is_null() || got.is_null() {
         return VFS_ERR_INVALID;
     }
@@ -1087,32 +1087,49 @@ unsafe fn clonkfs_file_read(fs: *mut ClonkfsFs, inode_id: u32, offset: u64, size
         unsafe { core::ptr::write(got, 0) };
         return 0;
     }
-    let mut available: u64 = inode_size - offset;
-    let mut bytes_to_read: u64 = size;
-    if bytes_to_read > available {
-        bytes_to_read = available;
+    let available: u64 = inode_size - offset;
+    if size > available {
+        size = available;
+    }
+    let mut ind = [0u32; CLONKFS_INDIRECT_ENTRIES as usize];
+    let indirect = clonkfs_inode_u32(inode_buf, CLONKFS_INODE_INDIRECT);
+    if indirect != 0 {
+        let mut ibuf = [0u8; 512];
+        if clonkfs_read_block_data(fs, indirect, ibuf.as_mut_ptr()) == 0 {
+            let mut e = 0;
+            while e < CLONKFS_INDIRECT_ENTRIES {
+                ind[e as usize] = clonkfs_read_u32(ibuf.as_ptr(), e as usize * 4);
+                e += 1;
+            }
+        }
     }
     let mut bytes_written: u64 = 0;
     let mut index: u64 = offset / 512;
-    let end_index: u64 = (offset + bytes_to_read + 511) / 512;
+    let end_index: u64 = (offset + size + 511) / 512;
     while index < end_index && index < CLONKFS_DIRECT_BLOCKS as u64 + CLONKFS_INDIRECT_ENTRIES as u64 {
-        let data_block: u32 = clonkfs_inode_get_block(fs, inode_buf, index as u32);
+        let data_block: u32 = if index < CLONKFS_DIRECT_BLOCKS as u64 {
+            clonkfs_inode_u32(inode_buf, CLONKFS_INODE_DIRECT_0 + (index as usize * 4))
+        } else {
+            ind[(index as usize) - CLONKFS_DIRECT_BLOCKS]
+        };
         if data_block == CLONKFS_DATA_BLOCK_NOT_USED {
             break;
         }
         let mut chunk = [0u8; 512];
-        if clonkfs_read_block_data(fs, data_block, chunk.as_mut_ptr() as *mut u8) != 0 {
+        if clonkfs_read_block_data(fs, data_block, chunk.as_mut_ptr()) != 0 {
             return VFS_ERR_IO;
         }
         let start: u64 = index * 512;
         let chunk_start: u64 = if start < offset { offset - start } else { 0 };
         let chunk_end: u64 = start + 512;
-        let read_end: u64 = offset + bytes_to_read;
+        let read_end: u64 = offset + size;
         let copy_begin: u64 = start + chunk_start;
         let copy_end: u64 = if chunk_end < read_end { chunk_end } else { read_end };
         if copy_end > copy_begin {
             let length: u64 = copy_end - copy_begin;
-            unsafe { memcpy(buf, chunk.as_ptr() as *const c_void, length as usize) };
+            let dst = (buf as *mut u8).add(bytes_written as usize) as *mut c_void;
+            let src = chunk.as_ptr().add(chunk_start as usize) as *const c_void;
+            unsafe { memcpy(dst, src, length as usize) };
             bytes_written += length;
         }
         index += 1;
@@ -1121,7 +1138,7 @@ unsafe fn clonkfs_file_read(fs: *mut ClonkfsFs, inode_id: u32, offset: u64, size
     0
 }
 
-unsafe fn clonkfs_file_write(fs: *mut ClonkfsFs, inode_id: u32, offset: u64, size: u64, buf: *const u8, written: *mut u64) -> i32 {
+unsafe fn clonkfs_file_write(fs: *mut ClonkfsFs, inode_id: u32, mut offset: u64, size: u64, buf: *const u8, written: *mut u64) -> i32 {
     if fs.is_null() || buf.is_null() || written.is_null() {
         return VFS_ERR_INVALID;
     }
@@ -1139,48 +1156,62 @@ unsafe fn clonkfs_file_write(fs: *mut ClonkfsFs, inode_id: u32, offset: u64, siz
     if end > CLONKFS_MAX_FILE_SIZE {
         return VFS_ERR_LIMIT;
     }
-    let mut cur_offset: u64 = offset;
-    if cur_offset > inode_size {
-        cur_offset = inode_size;
+    if offset > inode_size {
+        offset = inode_size;
     }
     if size == 0 {
         unsafe { core::ptr::write(written, 0) };
         return 0;
     }
-    let mut total: u64 = 0;
-    let mut block_index: u64 = cur_offset / 512;
-    let mut block_offset: u64 = cur_offset % 512;
-    while total < size {
-        if block_index >= CLONKFS_DIRECT_BLOCKS as u64 + CLONKFS_INDIRECT_ENTRIES as u64 {
-            break;
+    let mut ind = [0u32; CLONKFS_INDIRECT_ENTRIES as usize];
+    let mut indirect = clonkfs_inode_u32(inode_buf, CLONKFS_INODE_INDIRECT);
+    if indirect != 0 {
+        let mut ibuf = [0u8; 512];
+        if clonkfs_read_block_data(fs, indirect, ibuf.as_mut_ptr()) == 0 {
+            let mut e = 0;
+            while e < CLONKFS_INDIRECT_ENTRIES {
+                ind[e as usize] = clonkfs_read_u32(ibuf.as_ptr(), e as usize * 4);
+                e += 1;
+            }
         }
+    }
+    let mut ind_dirty = false;
+    let mut total: u64 = 0;
+    let mut block_index: u64 = offset / 512;
+    let mut block_offset: u64 = offset % 512;
+    while total < size && block_index < CLONKFS_DIRECT_BLOCKS as u64 + CLONKFS_INDIRECT_ENTRIES as u64 {
         let mut chunk = [0u8; 512];
-        let mut data_block: u32 = clonkfs_inode_get_block(fs, inode_buf, block_index as u32);
+        let mut data_block: u32 = if block_index < CLONKFS_DIRECT_BLOCKS as u64 {
+            clonkfs_inode_u32(inode_buf, CLONKFS_INODE_DIRECT_0 + (block_index as usize * 4))
+        } else {
+            ind[(block_index as usize) - CLONKFS_DIRECT_BLOCKS]
+        };
         if data_block == CLONKFS_DATA_BLOCK_NOT_USED {
             let block: i32 = clonkfs_get_free_data_block(fs);
             if block < 0 {
                 break;
             }
             data_block = block as u32;
-            if clonkfs_inode_set_block(fs, inode_buf, block_index as u32, data_block) != 0 {
-                break;
+            if block_index < CLONKFS_DIRECT_BLOCKS as u64 {
+                clonkfs_inode_set_u32(inode_buf, CLONKFS_INODE_DIRECT_0 + (block_index as usize * 4), data_block);
+            } else {
+                ind[(block_index as usize) - CLONKFS_DIRECT_BLOCKS] = data_block;
+                ind_dirty = true;
             }
             clonkfs_mark_data_block_used(fs, data_block);
             unsafe { memset(chunk.as_mut_ptr() as *mut c_void, 0, 512) };
             if clonkfs_write_block_data(fs, data_block, chunk.as_ptr()) != 0 {
                 return VFS_ERR_IO;
             }
-        } else {
-            if clonkfs_read_block_data(fs, data_block, chunk.as_mut_ptr() as *mut u8) != 0 {
-                return VFS_ERR_IO;
-            }
+        } else if clonkfs_read_block_data(fs, data_block, chunk.as_mut_ptr()) != 0 {
+            return VFS_ERR_IO;
         }
         let room: u64 = 512 - block_offset;
         let mut chunk_to_write: u64 = size - total;
         if chunk_to_write > room {
             chunk_to_write = room;
         }
-        unsafe { memcpy(chunk.as_mut_ptr().add(block_offset as usize) as *mut c_void, (buf as *const u8).add(total as usize) as *const c_void, chunk_to_write as usize) };
+        unsafe { memcpy(chunk.as_mut_ptr().add(block_offset as usize) as *mut c_void, buf.add(total as usize) as *const c_void, chunk_to_write as usize) };
         if clonkfs_write_block_data(fs, data_block, chunk.as_ptr()) != 0 {
             return VFS_ERR_IO;
         }
@@ -1188,8 +1219,30 @@ unsafe fn clonkfs_file_write(fs: *mut ClonkfsFs, inode_id: u32, offset: u64, siz
         block_index += 1;
         block_offset = 0;
     }
-    if end > inode_size {
-        clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, end);
+    if ind_dirty {
+        if indirect == 0 {
+            let b = clonkfs_get_free_data_block(fs);
+            if b < 0 {
+                return VFS_ERR_NO_SPACE;
+            }
+            indirect = b as u32;
+            clonkfs_inode_set_u32(inode_buf, CLONKFS_INODE_INDIRECT, indirect);
+            clonkfs_mark_data_block_used(fs, indirect);
+        }
+        let mut ibuf = [0u8; 512];
+        let mut e = 0;
+        while e < CLONKFS_INDIRECT_ENTRIES {
+            clonkfs_write_u32(ibuf.as_mut_ptr(), e as usize * 4, ind[e as usize]);
+            e += 1;
+        }
+        if clonkfs_write_block_data(fs, indirect, ibuf.as_ptr()) != 0 {
+            return VFS_ERR_IO;
+        }
+    }
+    if end > inode_size || ind_dirty {
+        if end > inode_size {
+            clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, end);
+        }
         if clonkfs_write_inode_bytes(fs, inode_id, inode.as_mut_ptr() as *const u8) != 0 {
             return VFS_ERR_IO;
         }
