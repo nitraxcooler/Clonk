@@ -1,4 +1,5 @@
 pub mod acpi;
+pub mod apic;
 pub mod blockdev;
 pub mod pci;
 pub mod storage_ramdisk;

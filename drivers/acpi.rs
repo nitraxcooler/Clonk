@@ -144,6 +144,24 @@ pub unsafe extern "C" fn acpi_init() -> i32 {
             put_hex(lapic);
             puts(b"\n");
             LAPIC_BASE = lapic;
+            // Walk MADT entries: IOAPIC (type 1) carries its MMIO address.
+            let madt_len = u32_at(tbl, 4) as usize;
+            let mut off = 44usize;
+            while off + 2 <= madt_len {
+                let etype = ptr::read_volatile(tbl.add(off));
+                let elen = ptr::read_volatile(tbl.add(off + 1)) as usize;
+                if elen < 2 || off + elen > madt_len {
+                    break;
+                }
+                if etype == 1 {
+                    let ioapic = u32_at(tbl, off + 4) as u64;
+                    puts(b"ACPI: IOAPIC ");
+                    put_hex(ioapic);
+                    puts(b"\n");
+                    crate::drivers::apic::set_ioapic_base(ioapic);
+                }
+                off += elen;
+            }
             return 0;
         }
         i += 1;
