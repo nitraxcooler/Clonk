@@ -813,23 +813,46 @@ Control operators ;, && and || chain commands by exit status.\n\0";
 // ---- tokenizing ----
 
 unsafe fn next_token(cursor: *mut *mut u8) -> *mut u8 {
-    while **cursor == b' ' || **cursor == b'\t' {
-        *cursor = (*cursor).add(1);
+    let mut r: *mut u8 = *cursor;
+    while *r == b' ' || *r == b'\t' {
+        r = r.add(1);
     }
-    if **cursor == 0 {
+    if *r == 0 {
+        *cursor = r;
         return ptr::null_mut();
     }
-    let token = *cursor;
-    while **cursor != 0 && **cursor != b' ' && **cursor != b'\t' {
-        *cursor = (*cursor).add(1);
+    let token: *mut u8 = r;
+    let mut w: *mut u8 = r;
+    while *r != 0 {
+        let ch = *r;
+        if ch == b'\'' || ch == b'"' {
+            let quote = ch;
+            r = r.add(1);
+            while *r != 0 && *r != quote {
+                *w = *r;
+                w = w.add(1);
+                r = r.add(1);
+            }
+            if *r == quote {
+                r = r.add(1);
+            }
+            continue;
+        }
+        if ch == b' ' || ch == b'\t' {
+            break;
+        }
+        *w = ch;
+        w = w.add(1);
+        r = r.add(1);
     }
-    if **cursor != 0 {
-        **cursor = 0;
-        *cursor = (*cursor).add(1);
-        while **cursor == b' ' || **cursor == b'\t' {
-            *cursor = (*cursor).add(1);
+    if *r != 0 {
+        r = r.add(1);
+        while *r == b' ' || *r == b'\t' {
+            r = r.add(1);
         }
     }
+    *w = 0;
+    *cursor = r;
     token
 }
 
@@ -5148,12 +5171,6 @@ unsafe fn execute_line(line: *mut u8) {
                 separator = cursor;
                 next = cursor.add(2);
                 operator_kind = 3;
-                break;
-            }
-            if *cursor == b'|' {
-                separator = cursor;
-                next = cursor.add(1);
-                operator_kind = 4;
                 break;
             }
             cursor = cursor.add(1);
