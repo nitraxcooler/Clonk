@@ -756,54 +756,64 @@ unsafe fn clonkfs_dir_write_entry(fs: *mut ClonkfsFs, inode_id: u32, entry: *con
         return -1;
     }
     let size: u64 = clonkfs_inode_u64(inode_buf, CLONKFS_INODE_SIZE);
-    let mut direct = [0u32; 12];
-    let mut i: u32 = 0;
-    while i < CLONKFS_DIR_SLOTS {
-        direct[i as usize] = clonkfs_inode_u32(inode_buf, CLONKFS_INODE_DIRECT_0 + (i as usize * 4));
-        i += 1;
-    }
-    if size == 0 || direct[0] == CLONKFS_DATA_BLOCK_NOT_USED {
-        let free_block: i32 = clonkfs_get_free_data_block(fs);
-        if free_block < 0 {
+
+    let mut block_index: u32 = 0;
+    while block_index < CLONKFS_DIRECT_BLOCKS as u32 {
+        let direct_off = CLONKFS_INODE_DIRECT_0 + (block_index as usize * 4);
+        let mut data_block: u32 = clonkfs_inode_u32(inode_buf, direct_off);
+        let mut is_new = false;
+        if data_block == CLONKFS_DATA_BLOCK_NOT_USED {
+            // Only extend contiguously: stop if the previous block is unused.
+            if block_index != 0 {
+                let prev = clonkfs_inode_u32(inode_buf, direct_off - 4);
+                if prev == CLONKFS_DATA_BLOCK_NOT_USED {
+                    break;
+                }
+            }
+            let free_block: i32 = clonkfs_get_free_data_block(fs);
+            if free_block < 0 {
+                break;
+            }
+            data_block = free_block as u32;
+            clonkfs_inode_set_u32(inode_buf, direct_off, data_block);
+            clonkfs_mark_data_block_used(fs, data_block);
+            is_new = true;
+        }
+
+        let mut buf = [0u8; 512];
+        if is_new {
+            unsafe { memset(buf.as_mut_ptr() as *mut c_void, 0, 512) };
+        } else if clonkfs_read_block_data(fs, data_block, buf.as_mut_ptr() as *mut u8) != 0 {
             return -1;
         }
-        clonkfs_inode_set_u32(inode_buf, CLONKFS_INODE_DIRECT_0, free_block as u32);
-        clonkfs_mark_data_block_used(fs, free_block as u32);
-        clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, 0);
-        if clonkfs_write_inode_bytes(fs, inode_id, inode.as_mut_ptr() as *const u8) != 0 {
-            return -1;
+
+        let mut slot: u32 = CLONKFS_DIR_SLOTS;
+        let mut di: u32 = 0;
+        while di < CLONKFS_DIR_SLOTS {
+            let e = buf.as_ptr().add((di * 40) as usize) as *const u8;
+            if clonkfs_dir_valid(e) == 0 {
+                slot = di;
+                break;
+            }
+            di += 1;
         }
-    }
-    let data_block: u32 = clonkfs_inode_u32(inode_buf, CLONKFS_INODE_DIRECT_0);
-    let mut buf = [0u8; 512];
-    if clonkfs_read_block_data(fs, data_block, buf.as_mut_ptr() as *mut u8) != 0 {
-        return -1;
-    }
-    let mut slot: u32 = CLONKFS_DIR_SLOTS;
-    let mut di: u32 = 0;
-    while di < CLONKFS_DIR_SLOTS {
-        let e = buf.as_ptr().add((di * 40) as usize) as *const u8;
-        if clonkfs_dir_valid(e) == 0 {
-            slot = di;
-            break;
+        if slot != CLONKFS_DIR_SLOTS {
+            unsafe { memcpy(buf.as_mut_ptr().add(slot as usize * 40) as *mut c_void, entry as *const c_void, 40) };
+            if clonkfs_write_block_data(fs, data_block, buf.as_ptr()) != 0 {
+                return -1;
+            }
+            let new_size: u64 = (block_index as u64) * 512 + ((slot + 1) as u64) * 40;
+            if new_size > size {
+                clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, new_size);
+                if clonkfs_write_inode_bytes(fs, inode_id, inode.as_mut_ptr() as *const u8) != 0 {
+                    return -1;
+                }
+            }
+            return 0;
         }
-        di += 1;
+        block_index += 1;
     }
-    if slot == CLONKFS_DIR_SLOTS {
-        return -1;
-    }
-    unsafe { memcpy(buf.as_mut_ptr().add(slot as usize * 40) as *mut c_void, entry as *const c_void, 40) };
-    if clonkfs_write_block_data(fs, data_block, buf.as_ptr()) != 0 {
-        return -1;
-    }
-    let new_size: u64 = ((slot + 1) as u64) * 40;
-    if new_size > size {
-        clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, new_size);
-        if clonkfs_write_inode_bytes(fs, inode_id, inode.as_mut_ptr() as *const u8) != 0 {
-            return -1;
-        }
-    }
-    0
+    -1
 }
 
 unsafe fn clonkfs_dir_find_entry(fs: *mut ClonkfsFs, inode_id: u32, name: *const c_char, out: *mut u8) -> i32 {
@@ -843,42 +853,52 @@ unsafe fn clonkfs_dir_remove_entry(fs: *mut ClonkfsFs, inode_id: u32, name: *con
     if clonkfs_inode_u32(inode_buf, CLONKFS_INODE_TYPE) != CLONKFS_TYPE_DIR {
         return -1;
     }
-    let size: u64 = clonkfs_inode_u64(inode_buf, CLONKFS_INODE_SIZE);
-    let first_block: u32 = clonkfs_inode_u32(inode_buf, CLONKFS_INODE_DIRECT_0);
-    if first_block == CLONKFS_DATA_BLOCK_NOT_USED {
-        return -1;
-    }
-    let mut buf = [0u8; 512];
-    if clonkfs_read_block_data(fs, first_block, buf.as_mut_ptr() as *mut u8) != 0 {
-        return -1;
-    }
-    let mut i: u32 = 0;
-    while i < CLONKFS_DIR_SLOTS {
-        let e = buf.as_ptr().add((i * 40) as usize) as *const u8;
-        let valid: u8 = clonkfs_dir_valid(e);
-        if valid != 0 && clonkfs_dir_name_eq(e, name) == 0 {
-            unsafe { memset(buf.as_mut_ptr().add(i as usize * 40) as *mut c_void, 0, 40) };
-            if clonkfs_write_block_data(fs, first_block, buf.as_ptr()) != 0 {
-                return -1;
-            }
-            let new_size: u64 = ((i + 1) as u64) * 40;
-            if new_size >= size {
-                let mut new_size2: u64 = new_size;
-                while new_size2 >= 40 {
-                    let prev = buf.as_ptr().add((new_size2 - 40) as usize) as *const u8;
-                    if clonkfs_dir_valid(prev) != 0 {
-                        break;
-                    }
-                    new_size2 -= 40;
-                }
-                clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, new_size2);
-                if clonkfs_write_inode_bytes(fs, inode_id, inode.as_mut_ptr() as *const u8) != 0 {
+    let mut size: u64 = clonkfs_inode_u64(inode_buf, CLONKFS_INODE_SIZE);
+
+    let mut block_index: u32 = 0;
+    while block_index < CLONKFS_DIRECT_BLOCKS as u32 {
+        let first_block: u32 = clonkfs_inode_u32(inode_buf, CLONKFS_INODE_DIRECT_0 + (block_index as usize * 4));
+        if first_block == CLONKFS_DATA_BLOCK_NOT_USED {
+            break;
+        }
+        let mut buf = [0u8; 512];
+        if clonkfs_read_block_data(fs, first_block, buf.as_mut_ptr() as *mut u8) != 0 {
+            return -1;
+        }
+        let mut i: u32 = 0;
+        while i < CLONKFS_DIR_SLOTS {
+            let e = buf.as_ptr().add((i * 40) as usize) as *const u8;
+            let valid: u8 = clonkfs_dir_valid(e);
+            if valid != 0 && clonkfs_dir_name_eq(e, name) == 0 {
+                unsafe { memset(buf.as_mut_ptr().add(i as usize * 40) as *mut c_void, 0, 40) };
+                if clonkfs_write_block_data(fs, first_block, buf.as_ptr()) != 0 {
                     return -1;
                 }
+                let candidate: u64 = (block_index as u64) * 512 + ((i + 1) as u64) * 40;
+                if candidate >= size {
+                    let mut ns: u64 = candidate;
+                    while ns >= 40 {
+                        let off = (ns - 40) as usize;
+                        if off < (block_index as usize) * 512 {
+                            break;
+                        }
+                        let e2 = buf.as_ptr().add(off - (block_index as usize) * 512);
+                        if clonkfs_dir_valid(e2) != 0 {
+                            break;
+                        }
+                        ns -= 40;
+                    }
+                    size = ns;
+                    clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, size);
+                    if clonkfs_write_inode_bytes(fs, inode_id, inode.as_mut_ptr() as *const u8) != 0 {
+                        return -1;
+                    }
+                }
+                return 0;
             }
-            return 0;
+            i += 1;
         }
-        i += 1;
+        block_index += 1;
     }
     -1
 }
