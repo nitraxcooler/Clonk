@@ -2874,28 +2874,35 @@ unsafe fn command_cut(tokens: *mut *mut u8, count: usize) {
     let mut index = 0;
     while index < count && *(*tokens.add(index)) == b'-' && *(*tokens.add(index)).add(1) != 0 {
         let tok = *tokens.add(index);
-        if strings_equal(tok, 2, b"-d\0".as_ptr()) && index + 1 < count {
-            delimiter = *(*tokens.add(index + 1));
-            index += 2;
-        } else if strings_equal(tok, 2, b"-f\0".as_ptr()) && index + 1 < count {
-            if !parse_cut_fields(*tokens.add(index + 1), selected.as_mut_ptr()) {
+        if *tok.add(1) == b'f' {
+            let arg = if *tok.add(2) != 0 {
+                tok.add(2)
+            } else if index + 1 < count {
+                index += 1;
+                *tokens.add(index)
+            } else {
+                write_text(b"Usage: cut [-s] [-d DELIM] -f LIST [FILE]\n\0".as_ptr());
+                return;
+            };
+            if !parse_cut_fields(arg, selected.as_mut_ptr()) {
                 write_text(b"cut: invalid field list\n\0".as_ptr());
                 return;
             }
             have_fields = true;
-            index += 2;
-        } else if strings_equal(tok, 2, b"-s\0".as_ptr()) {
+            index += 1;
+        } else if *tok.add(1) == b'd' {
+            if *tok.add(2) != 0 {
+                delimiter = *tok.add(2);
+            } else if index + 1 < count {
+                index += 1;
+                delimiter = *(*tokens.add(index));
+            } else {
+                write_text(b"Usage: cut [-s] [-d DELIM] -f LIST [FILE]\n\0".as_ptr());
+                return;
+            }
+            index += 1;
+        } else if *tok.add(1) == b's' && *tok.add(2) == 0 {
             only_delimited = true;
-            index += 1;
-        } else if *tok.add(1) == b'd' && *tok.add(2) != 0 {
-            delimiter = *tok.add(2);
-            index += 1;
-        } else if *tok.add(1) == b'f' && *tok.add(2) != 0 {
-            if !parse_cut_fields(tok.add(2), selected.as_mut_ptr()) {
-                write_text(b"cut: invalid field list\n\0".as_ptr());
-                return;
-            }
-            have_fields = true;
             index += 1;
         } else {
             write_text(b"Usage: cut [-s] [-d DELIM] -f LIST [FILE]\n\0".as_ptr());
