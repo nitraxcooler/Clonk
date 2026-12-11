@@ -1,10 +1,11 @@
-//! Minimal Ethernet protocol stack: ARP, IPv4 and ICMP echo.
+//! Minimal Ethernet protocol stack: ARP, IPv4, ICMP echo and UDP/DHCP.
 //!
 //! This sits on top of the e1000 link layer in [`crate::drivers::net`]. The
-//! current guest configuration is the QEMU user-mode networking default
-//! (10.0.2.15/24 via 10.0.2.2); DHCP is not implemented yet. The stack is
-//! small on purpose: ARP resolution, IPv4 header construction/validation and
-//! ICMP echo request/reply, which is enough to prove end-to-end connectivity.
+//! guest starts with the QEMU user-mode networking defaults (10.0.2.15/24 via
+//! 10.0.2.2) and can renew its lease with the `dhcp` shell command. The stack
+//! is small on purpose: ARP resolution, IPv4 header construction/validation,
+//! ICMP echo request/reply, and just enough UDP for a DHCP client. That is
+//! enough to prove end-to-end connectivity and configuration.
 //!
 //! All entry points run from kernel shell commands with interrupts enabled,
 //! so the receive wait uses `hlt` to let QEMU service its network backend.
@@ -21,9 +22,24 @@ const ETHERTYPE_IPV4: u16 = 0x0800;
 const ETHERTYPE_ARP: u16 = 0x0806;
 
 const IP_PROTO_ICMP: u8 = 1;
+const IP_PROTO_UDP: u8 = 17;
 const ICMP_ECHO_REPLY: u8 = 0;
 const ICMP_ECHO_REQUEST: u8 = 8;
 const ICMP_ID: u16 = 0x434C;
+
+const DHCP_SERVER_PORT: u16 = 67;
+const DHCP_CLIENT_PORT: u16 = 68;
+const DHCP_XID: u32 = 0x434C_4F4E; // "CLON"
+const DHCP_OPT_MSG_TYPE: u8 = 53;
+const DHCP_OPT_REQUESTED_IP: u8 = 50;
+const DHCP_OPT_SERVER_ID: u8 = 54;
+const DHCP_OPT_SUBNET_MASK: u8 = 1;
+const DHCP_OPT_ROUTER: u8 = 3;
+const DHCP_OPT_DNS: u8 = 6;
+const DHCP_DISCOVER: u8 = 1;
+const DHCP_OFFER: u8 = 2;
+const DHCP_REQUEST: u8 = 3;
+const DHCP_ACK: u8 = 5;
 
 const ARP_REQUEST: u16 = 1;
 const ARP_REPLY: u16 = 2;
@@ -51,6 +67,7 @@ static mut OUR_MAC: [u8; 6] = [0; 6];
 static mut OUR_IP: [u8; 4] = [10, 0, 2, 15];
 static mut GATEWAY_IP: [u8; 4] = [10, 0, 2, 2];
 static mut NETMASK: [u8; 4] = [255, 255, 255, 0];
+static mut DNS_IP: [u8; 4] = [10, 0, 2, 3];
 
 static mut ARP_CACHE: [ArpEntry; ARP_CACHE_LEN] = [EMPTY_ARP; ARP_CACHE_LEN];
 static mut ARP_NEXT: usize = 0;
@@ -70,9 +87,24 @@ fn read_be16(data: &[u8], offset: usize) -> u16 {
     ((data[offset] as u16) << 8) | data[offset + 1] as u16
 }
 
+#[inline]
+fn read_be32(data: &[u8], offset: usize) -> u32 {
+    ((data[offset] as u32) << 24)
+        | ((data[offset + 1] as u32) << 16)
+        | ((data[offset + 2] as u32) << 8)
+        | data[offset + 3] as u32
+}
+
 fn write_be16(data: &mut [u8], offset: usize, value: u16) {
     data[offset] = (value >> 8) as u8;
     data[offset + 1] = value as u8;
+}
+
+fn write_be32(data: &mut [u8], offset: usize, value: u32) {
+    data[offset] = (value >> 24) as u8;
+    data[offset + 1] = (value >> 16) as u8;
+    data[offset + 2] = (value >> 8) as u8;
+    data[offset + 3] = value as u8;
 }
 
 /// Internet checksum (RFC 1071): one's complement of the one's complement sum.
@@ -391,6 +423,286 @@ unsafe fn icmp_reply_matches(frame: &[u8], src_ip: [u8; 4], seq: u16) -> bool {
         && read_be16(frame, icmp + 6) == seq
 }
 
+// ---------- UDP / DHCP ----------
+
+const BROADCAST_MAC: [u8; 6] = [0xFF; 6];
+const BROADCAST_IP: [u8; 4] = [255, 255, 255, 255];
+const DHCP_MIN_LEN: usize = 300;
+
+unsafe fn send_udp(
+    dst_mac: &[u8; 6],
+    src_ip: [u8; 4],
+    dst_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+) -> bool {
+    let frame = tx_frame();
+    let ip = ETH_HDR_LEN;
+    let udp = ip + 20;
+    let total_len = 20 + 8 + payload.len();
+    if ETH_HDR_LEN + total_len > FRAME_BUF_LEN {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < ETH_ALEN {
+        frame[i] = dst_mac[i];
+        frame[ETH_ALEN + i] = OUR_MAC[i];
+        i += 1;
+    }
+    write_be16(frame, 12, ETHERTYPE_IPV4);
+
+    frame[ip] = 0x45;
+    frame[ip + 1] = 0;
+    write_be16(frame, ip + 2, total_len as u16);
+    write_be16(frame, ip + 4, 0);
+    write_be16(frame, ip + 6, 0x4000); // don't fragment
+    frame[ip + 8] = 64;
+    frame[ip + 9] = IP_PROTO_UDP;
+    write_be16(frame, ip + 10, 0);
+    frame[ip + 12..ip + 16].copy_from_slice(&src_ip);
+    frame[ip + 16..ip + 20].copy_from_slice(&dst_ip);
+    let ip_sum = checksum(&frame[ip..ip + 20]);
+    write_be16(frame, ip + 10, ip_sum);
+
+    write_be16(frame, udp, src_port);
+    write_be16(frame, udp + 2, dst_port);
+    write_be16(frame, udp + 4, (8 + payload.len()) as u16);
+    write_be16(frame, udp + 6, 0); // checksum optional for IPv4
+    frame[udp + 8..udp + 8 + payload.len()].copy_from_slice(payload);
+
+    net_transmit(frame.as_ptr(), ETH_HDR_LEN + total_len) == 0
+}
+
+unsafe fn build_dhcp(
+    buf: &mut [u8; DHCP_MIN_LEN],
+    msg_type: u8,
+    requested_ip: [u8; 4],
+    server_id: [u8; 4],
+) -> usize {
+    buf.fill(0);
+    buf[0] = 1; // BOOTREQUEST
+    buf[1] = 1; // Ethernet
+    buf[2] = ETH_ALEN as u8;
+    buf[3] = 0;
+    write_be32(buf, 4, DHCP_XID);
+    write_be16(buf, 8, 0); // secs
+    write_be16(buf, 10, 0x8000); // broadcast flag
+    // ciaddr/yiaddr/siaddr/giaddr stay zero
+    let mut i = 0usize;
+    while i < ETH_ALEN {
+        buf[28 + i] = OUR_MAC[i];
+        i += 1;
+    }
+    buf[236] = 99;
+    buf[237] = 130;
+    buf[238] = 83;
+    buf[239] = 99;
+
+    let mut o = 240usize;
+    buf[o] = DHCP_OPT_MSG_TYPE;
+    buf[o + 1] = 1;
+    buf[o + 2] = msg_type;
+    o += 3;
+
+    if msg_type == DHCP_REQUEST {
+        buf[o] = DHCP_OPT_REQUESTED_IP;
+        buf[o + 1] = 4;
+        buf[o + 2..o + 6].copy_from_slice(&requested_ip);
+        o += 6;
+        buf[o] = DHCP_OPT_SERVER_ID;
+        buf[o + 1] = 4;
+        buf[o + 2..o + 6].copy_from_slice(&server_id);
+        o += 6;
+    }
+
+    let hostname = b"clonk";
+    buf[o] = 12;
+    buf[o + 1] = hostname.len() as u8;
+    buf[o + 2..o + 2 + hostname.len()].copy_from_slice(hostname);
+    o += 2 + hostname.len();
+
+    buf[o] = 55; // parameter request list
+    buf[o + 1] = 3;
+    buf[o + 2] = DHCP_OPT_SUBNET_MASK;
+    buf[o + 3] = DHCP_OPT_ROUTER;
+    buf[o + 4] = DHCP_OPT_DNS;
+    o += 5;
+
+    buf[o] = 255;
+    o += 1;
+    if o < DHCP_MIN_LEN {
+        o = DHCP_MIN_LEN;
+    }
+    o
+}
+
+struct DhcpMsg {
+    msg_type: u8,
+    yiaddr: [u8; 4],
+    server_id: [u8; 4],
+    has_server: bool,
+    mask: [u8; 4],
+    has_mask: bool,
+    router: [u8; 4],
+    has_router: bool,
+    dns: [u8; 4],
+    has_dns: bool,
+}
+
+fn parse_dhcp(frame: &[u8]) -> Option<DhcpMsg> {
+    if frame.len() < ETH_HDR_LEN + 20 + 8 + 240 || read_be16(frame, 12) != ETHERTYPE_IPV4 {
+        return None;
+    }
+    let ip = ETH_HDR_LEN;
+    let version_ihl = frame[ip];
+    if version_ihl >> 4 != 4 {
+        return None;
+    }
+    let ihl = ((version_ihl & 0x0F) as usize) * 4;
+    if ihl < 20 || frame[ip + 9] != IP_PROTO_UDP {
+        return None;
+    }
+    let udp = ip + ihl;
+    if udp + 8 > frame.len()
+        || read_be16(frame, udp) != DHCP_SERVER_PORT
+        || read_be16(frame, udp + 2) != DHCP_CLIENT_PORT
+    {
+        return None;
+    }
+    let udp_len = read_be16(frame, udp + 4) as usize;
+    if udp_len < 8 + 240 || udp + udp_len > frame.len() {
+        return None;
+    }
+    let dhcp = udp + 8;
+    if frame[dhcp] != 2 || read_be32(frame, dhcp + 4) != DHCP_XID {
+        return None;
+    }
+    if frame[dhcp + 236] != 99
+        || frame[dhcp + 237] != 130
+        || frame[dhcp + 238] != 83
+        || frame[dhcp + 239] != 99
+    {
+        return None;
+    }
+
+    let mut msg = DhcpMsg {
+        msg_type: 0,
+        yiaddr: [0; 4],
+        server_id: [0; 4],
+        has_server: false,
+        mask: [0; 4],
+        has_mask: false,
+        router: [0; 4],
+        has_router: false,
+        dns: [0; 4],
+        has_dns: false,
+    };
+    msg.yiaddr.copy_from_slice(&frame[dhcp + 16..dhcp + 20]);
+
+    let end = dhcp + udp_len;
+    let mut i = dhcp + 240;
+    while i < end {
+        let code = frame[i];
+        if code == 255 {
+            break;
+        }
+        if code == 0 {
+            i += 1;
+            continue;
+        }
+        if i + 2 > end {
+            break;
+        }
+        let len = frame[i + 1] as usize;
+        if i + 2 + len > end {
+            break;
+        }
+        let value = &frame[i + 2..i + 2 + len];
+        match code {
+            DHCP_OPT_MSG_TYPE if len >= 1 => msg.msg_type = value[0],
+            DHCP_OPT_SERVER_ID if len >= 4 => {
+                msg.server_id.copy_from_slice(&value[..4]);
+                msg.has_server = true;
+            }
+            DHCP_OPT_SUBNET_MASK if len >= 4 => {
+                msg.mask.copy_from_slice(&value[..4]);
+                msg.has_mask = true;
+            }
+            DHCP_OPT_ROUTER if len >= 4 => {
+                msg.router.copy_from_slice(&value[..4]);
+                msg.has_router = true;
+            }
+            DHCP_OPT_DNS if len >= 4 => {
+                msg.dns.copy_from_slice(&value[..4]);
+                msg.has_dns = true;
+            }
+            _ => {}
+        }
+        i += 2 + len;
+    }
+    if msg.msg_type == 0 {
+        return None;
+    }
+    Some(msg)
+}
+
+unsafe fn dhcp_wait(want: u8, timeout_ticks: u64) -> Option<DhcpMsg> {
+    let start = time_uptime_ticks();
+    loop {
+        if time_uptime_ticks().wrapping_sub(start) >= timeout_ticks {
+            return None;
+        }
+        let n = wait_for_frame(TICKS_PER_SECOND / 10);
+        if n <= 0 {
+            continue;
+        }
+        let frame = rx_frame(n as usize);
+        if arp_handle(frame) {
+            continue;
+        }
+        if let Some(msg) = parse_dhcp(frame) {
+            if msg.msg_type == want {
+                return Some(msg);
+            }
+        }
+    }
+}
+
+unsafe fn dhcp_exchange() -> Option<DhcpMsg> {
+    let mut buf = [0u8; DHCP_MIN_LEN];
+    let len = build_dhcp(&mut buf, DHCP_DISCOVER, [0; 4], [0; 4]);
+    if !send_udp(
+        &BROADCAST_MAC,
+        [0; 4],
+        BROADCAST_IP,
+        DHCP_CLIENT_PORT,
+        DHCP_SERVER_PORT,
+        &buf[..len],
+    ) {
+        return None;
+    }
+    let offer = dhcp_wait(DHCP_OFFER, TICKS_PER_SECOND * 3)?;
+    let server = if offer.has_server {
+        offer.server_id
+    } else {
+        GATEWAY_IP
+    };
+
+    let len = build_dhcp(&mut buf, DHCP_REQUEST, offer.yiaddr, server);
+    if !send_udp(
+        &BROADCAST_MAC,
+        [0; 4],
+        BROADCAST_IP,
+        DHCP_CLIENT_PORT,
+        DHCP_SERVER_PORT,
+        &buf[..len],
+    ) {
+        return None;
+    }
+    dhcp_wait(DHCP_ACK, TICKS_PER_SECOND * 3)
+}
+
 // ---------- public entry points ----------
 
 /// Read the MAC, adopt the default IPv4 configuration and print it.
@@ -411,6 +723,54 @@ pub unsafe extern "C" fn netstack_init() -> i32 {
     print_ip(GATEWAY_IP);
     serial_puts(b" mask=");
     print_ip(NETMASK);
+    serial_putc(b'\n');
+    0
+}
+
+unsafe fn arp_cache_clear() {
+    let mut i = 0usize;
+    while i < ARP_CACHE_LEN {
+        ARP_CACHE[i].valid = false;
+        i += 1;
+    }
+    ARP_NEXT = 0;
+}
+
+/// Run a DHCP DISCOVER/OFFER/REQUEST/ACK exchange and adopt the lease.
+/// Returns 0 on success, -1 on failure/timeout.
+#[no_mangle]
+pub unsafe extern "C" fn netstack_dhcp() -> i32 {
+    if !STACK_READY {
+        serial_puts(b"NETSTACK: not initialized\n");
+        return -1;
+    }
+    serial_puts(b"NETSTACK: DHCP discover\n");
+    let ack = match dhcp_exchange() {
+        Some(msg) => msg,
+        None => {
+            serial_puts(b"NETSTACK: DHCP failed\n");
+            return -1;
+        }
+    };
+    OUR_IP = ack.yiaddr;
+    if ack.has_mask {
+        NETMASK = ack.mask;
+    }
+    if ack.has_router {
+        GATEWAY_IP = ack.router;
+    }
+    if ack.has_dns {
+        DNS_IP = ack.dns;
+    }
+    arp_cache_clear();
+    serial_puts(b"NETSTACK: DHCP ip=");
+    print_ip(OUR_IP);
+    serial_puts(b" mask=");
+    print_ip(NETMASK);
+    serial_puts(b" gw=");
+    print_ip(GATEWAY_IP);
+    serial_puts(b" dns=");
+    print_ip(DNS_IP);
     serial_putc(b'\n');
     0
 }
@@ -468,9 +828,9 @@ pub unsafe extern "C" fn netstack_ping(dst: [u8; 4], count: u32) -> u32 {
     received
 }
 
-/// Current IPv4 configuration: (ip, gateway, netmask, mac).
-pub unsafe fn netstack_config() -> ([u8; 4], [u8; 4], [u8; 4], [u8; 6]) {
-    (OUR_IP, GATEWAY_IP, NETMASK, OUR_MAC)
+/// Current IPv4 configuration: (ip, gateway, netmask, dns, mac).
+pub unsafe fn netstack_config() -> ([u8; 4], [u8; 4], [u8; 4], [u8; 4], [u8; 6]) {
+    (OUR_IP, GATEWAY_IP, NETMASK, DNS_IP, OUR_MAC)
 }
 
 pub unsafe fn arp_cache_len() -> usize {

@@ -16,7 +16,7 @@ use crate::fs::vfs::{vfs_chdir, vfs_close, vfs_create, vfs_mkdir, vfs_open, vfs_
 use crate::mm::heap::{heap_get_stats, heap_init, heap_is_initialized, heap_self_test, kfree, kmalloc, HeapStats};
 use crate::mm::pmm::{pmm_get_free_pages, pmm_get_total_memory, pmm_get_usable_memory, pmm_get_used_pages, pmm_is_initialized, pmm_self_test};
 use crate::mm::vmm::{vm_get_active_pml4, vm_get_mapped_pages, vm_get_page_table_count, vm_is_initialized, vm_self_test};
-use crate::net::{arp_cache_at, arp_cache_len, netstack_config, netstack_ping};
+use crate::net::{arp_cache_at, arp_cache_len, netstack_config, netstack_dhcp, netstack_ping};
 use crate::support::kpanic::kernel_panic;
 use crate::support::string::{strcmp, strlen, strncmp};
 
@@ -396,7 +396,7 @@ unsafe fn shell_join_tokens(first: i32, count: i32, out: *mut u8, out_size: usiz
 // ---------- commands ----------
 
 unsafe fn cmd_help() -> i32 {
-    let lines: [&[u8]; 40] = [
+    let lines: [&[u8]; 41] = [
         b"  help     - Display this menu\0",
         b"  clear    - Clear the screen\0",
         b"  version  - Show kernel version\0",
@@ -414,6 +414,7 @@ unsafe fn cmd_help() -> i32 {
         b"  ip       - Show the IPv4 configuration\0",
         b"  arp      - Show the ARP cache\0",
         b"  ping IP  - ICMP-ping an IPv4 address (ping 10.0.2.2)\0",
+        b"  dhcp     - Renew the DHCP lease\0",
         b"  pwd      - Print current directory\0",
         b"  cd       - Change directory (cd or cd /dir)\0",
         b"  ls       - List directory (ls or ls /dir)\0",
@@ -688,7 +689,7 @@ unsafe fn parse_u32(s: *const c_char) -> Option<u32> {
 }
 
 unsafe fn cmd_ip() -> i32 {
-    let (ip, gateway, mask, mac) = netstack_config();
+    let (ip, gateway, mask, dns, mac) = netstack_config();
     kp(b"eth0  mac=\0", SHELL_COL_OK);
     shell_print_mac(mac);
     kp(b"\n      ip=\0", SHELL_TOK_WHITE);
@@ -697,8 +698,31 @@ unsafe fn cmd_ip() -> i32 {
     shell_print_ip4(mask);
     kp(b"\n      gw=\0", SHELL_TOK_WHITE);
     shell_print_ip4(gateway);
+    kp(b"  dns=\0", SHELL_TOK_WHITE);
+    shell_print_ip4(dns);
     kp(b"\n\0", SHELL_TOK_WHITE);
     0
+}
+
+unsafe fn cmd_dhcp() -> i32 {
+    kp(b"DHCP: requesting a lease...\n\0", SHELL_COL_HEAD);
+    let rc = netstack_dhcp();
+    if rc == 0 {
+        let (ip, gateway, mask, dns, _) = netstack_config();
+        kp(b"DHCP: got \0", SHELL_COL_OK);
+        shell_print_ip4(ip);
+        kp(b"  mask=\0", SHELL_TOK_WHITE);
+        shell_print_ip4(mask);
+        kp(b"  gw=\0", SHELL_TOK_WHITE);
+        shell_print_ip4(gateway);
+        kp(b"  dns=\0", SHELL_TOK_WHITE);
+        shell_print_ip4(dns);
+        kp(b"\n\0", SHELL_TOK_WHITE);
+        0
+    } else {
+        kp(b"DHCP: request failed (timeout)\n\0", SHELL_COL_ERR);
+        1
+    }
 }
 
 unsafe fn cmd_arp() -> i32 {
@@ -1755,6 +1779,8 @@ unsafe fn shell_dispatch_tokens(n: i32) -> i32 {
         return cmd_arp();
     } else if strcmp(cmd, b"ping\0".as_ptr() as *const c_char) == 0 {
         return cmd_ping(n);
+    } else if strcmp(cmd, b"dhcp\0".as_ptr() as *const c_char) == 0 {
+        return cmd_dhcp();
     } else if strcmp(cmd, b"pwd\0".as_ptr() as *const c_char) == 0 {
         return cmd_pwd();
     } else if strcmp(cmd, b"cd\0".as_ptr() as *const c_char) == 0 {
