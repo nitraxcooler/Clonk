@@ -80,6 +80,43 @@ pub unsafe extern "C" fn apic_init(lapic_phys: u64) -> i32 {
     0
 }
 
+
+unsafe fn ioapic_read(base: *mut u32, reg: u32) -> u32 {
+    ptr::write_volatile(base, reg);
+    ptr::read_volatile((base as *mut u8).add(0x10) as *mut u32)
+}
+
+/// Initialize the IOAPIC: map its MMIO and report id/version/entries.
+#[no_mangle]
+pub unsafe extern "C" fn ioapic_init() -> i32 {
+    let phys = IOAPIC_BASE;
+    if phys == 0 {
+        puts(b"IOAPIC: no base\n");
+        return -1;
+    }
+    let page = phys & !0xFFF;
+    let virt = HHDM + page;
+    if !vm_is_mapped(virt) {
+        if !vm_map_page(virt, page, PAGE_PRESENT | PAGE_WRITABLE | PAGE_CACHE_DISABLE) {
+            puts(b"IOAPIC: failed to map MMIO\n");
+            return -1;
+        }
+    }
+    let base = (virt + (phys & 0xFFF)) as *mut u32;
+    let id = (ioapic_read(base, 0x00) >> 24) & 0xF;
+    let ver = ioapic_read(base, 0x01);
+    let version = ver & 0xFF;
+    let max_redir = ((ver >> 16) & 0xFF) + 1;
+    puts(b"IOAPIC: id=");
+    put_hex(id as u64);
+    puts(b" version=");
+    put_hex(version as u64);
+    puts(b" entries=");
+    put_hex(max_redir as u64);
+    puts(b"\n");
+    0
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn apic_ioapic_base() -> u64 {
     IOAPIC_BASE

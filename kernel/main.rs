@@ -771,6 +771,7 @@ pub unsafe extern "C" fn _start() -> ! {
     serial_write_bytes(b"BOOT: vm_init returned\n");
     crate::drivers::acpi::acpi_init();
     crate::drivers::apic::apic_init(crate::drivers::acpi::acpi_lapic_base());
+    crate::drivers::apic::ioapic_init();
     kp(b"PMM initialized\n\0", 0x00FF00);
     kp(b"Paging initialized\n\0", 0x00FF00);
     kp(b"pages:\0", 0xFFFFFF);
