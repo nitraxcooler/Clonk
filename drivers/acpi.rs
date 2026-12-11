@@ -147,13 +147,20 @@ pub unsafe extern "C" fn acpi_init() -> i32 {
             // Walk MADT entries: IOAPIC (type 1) carries its MMIO address.
             let madt_len = u32_at(tbl, 4) as usize;
             let mut off = 44usize;
+            let mut cpus: u64 = 0;
             while off + 2 <= madt_len {
                 let etype = ptr::read_volatile(tbl.add(off));
                 let elen = ptr::read_volatile(tbl.add(off + 1)) as usize;
                 if elen < 2 || off + elen > madt_len {
                     break;
                 }
-                if etype == 1 {
+                if etype == 0 {
+                    // Processor Local APIC: flags bit0 = enabled.
+                    let flags = u32_at(tbl, off + 4);
+                    if flags & 1 != 0 {
+                        cpus += 1;
+                    }
+                } else if etype == 1 {
                     let ioapic = u32_at(tbl, off + 4) as u64;
                     puts(b"ACPI: IOAPIC ");
                     put_hex(ioapic);
@@ -162,6 +169,10 @@ pub unsafe extern "C" fn acpi_init() -> i32 {
                 }
                 off += elen;
             }
+            CPU_COUNT = cpus;
+            puts(b"ACPI: cpus=");
+            put_dec(cpus);
+            puts(b"\n");
             return 0;
         }
         i += 1;
@@ -171,8 +182,14 @@ pub unsafe extern "C" fn acpi_init() -> i32 {
 }
 
 static mut LAPIC_BASE: u64 = 0;
+static mut CPU_COUNT: u64 = 0;
 
 #[no_mangle]
 pub unsafe extern "C" fn acpi_lapic_base() -> u64 {
     LAPIC_BASE
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn acpi_cpu_count() -> u64 {
+    CPU_COUNT
 }
