@@ -16,6 +16,7 @@ use crate::fs::vfs::{vfs_chdir, vfs_close, vfs_create, vfs_mkdir, vfs_open, vfs_
 use crate::mm::heap::{heap_get_stats, heap_init, heap_is_initialized, heap_self_test, kfree, kmalloc, HeapStats};
 use crate::mm::pmm::{pmm_get_free_pages, pmm_get_total_memory, pmm_get_usable_memory, pmm_get_used_pages, pmm_is_initialized, pmm_self_test};
 use crate::mm::vmm::{vm_get_active_pml4, vm_get_mapped_pages, vm_get_page_table_count, vm_is_initialized, vm_self_test};
+use crate::net::{arp_cache_at, arp_cache_len, netstack_config, netstack_ping};
 use crate::support::kpanic::kernel_panic;
 use crate::support::string::{strcmp, strlen, strncmp};
 
@@ -395,7 +396,7 @@ unsafe fn shell_join_tokens(first: i32, count: i32, out: *mut u8, out_size: usiz
 // ---------- commands ----------
 
 unsafe fn cmd_help() -> i32 {
-    let lines: [&[u8]; 37] = [
+    let lines: [&[u8]; 40] = [
         b"  help     - Display this menu\0",
         b"  clear    - Clear the screen\0",
         b"  version  - Show kernel version\0",
@@ -410,6 +411,9 @@ unsafe fn cmd_help() -> i32 {
         b"  blkinfo  - List block devices\0",
         b"  lspci    - List PCI devices\0",
         b"  nettest  - Run the e1000 loopback TX/RX self-test\0",
+        b"  ip       - Show the IPv4 configuration\0",
+        b"  arp      - Show the ARP cache\0",
+        b"  ping IP  - ICMP-ping an IPv4 address (ping 10.0.2.2)\0",
         b"  pwd      - Print current directory\0",
         b"  cd       - Change directory (cd or cd /dir)\0",
         b"  ls       - List directory (ls or ls /dir)\0",
@@ -600,6 +604,153 @@ unsafe fn cmd_nettest() -> i32 {
         kp(b"\n\0", SHELL_TOK_WHITE);
         1
     }
+}
+
+unsafe fn shell_print_ip4(ip: [u8; 4]) {
+    let mut i = 0usize;
+    while i < 4 {
+        if i != 0 {
+            kp(b".\0", SHELL_TOK_WHITE);
+        }
+        shell_print_u64(ip[i] as u64);
+        i += 1;
+    }
+}
+
+unsafe fn shell_print_mac(mac: [u8; 6]) {
+    let mut i = 0usize;
+    while i < 6 {
+        if i != 0 {
+            kp(b":\0", SHELL_TOK_WHITE);
+        }
+        shell_print_hex2(mac[i]);
+        i += 1;
+    }
+}
+
+unsafe fn parse_ipv4(s: *const c_char) -> Option<[u8; 4]> {
+    let mut ip = [0u8; 4];
+    let mut part = 0usize;
+    let mut value: u32 = 0;
+    let mut digits = 0usize;
+    let mut i = 0usize;
+    loop {
+        let c = *s.add(i) as u8;
+        if c.is_ascii_digit() {
+            value = value * 10 + (c - b'0') as u32;
+            digits += 1;
+            if value > 255 {
+                return None;
+            }
+        } else if c == b'.' {
+            if digits == 0 || part >= 3 {
+                return None;
+            }
+            ip[part] = value as u8;
+            part += 1;
+            value = 0;
+            digits = 0;
+        } else if c == 0 {
+            if digits == 0 || part != 3 {
+                return None;
+            }
+            ip[3] = value as u8;
+            return Some(ip);
+        } else {
+            return None;
+        }
+        i += 1;
+        if i > 15 {
+            return None;
+        }
+    }
+}
+
+unsafe fn parse_u32(s: *const c_char) -> Option<u32> {
+    let mut value: u32 = 0;
+    let mut digits = 0usize;
+    let mut i = 0usize;
+    loop {
+        let c = *s.add(i) as u8;
+        if c.is_ascii_digit() {
+            value = value.saturating_mul(10).saturating_add((c - b'0') as u32);
+            digits += 1;
+        } else if c == 0 {
+            return if digits == 0 { None } else { Some(value) };
+        } else {
+            return None;
+        }
+        i += 1;
+        if i > 9 {
+            return None;
+        }
+    }
+}
+
+unsafe fn cmd_ip() -> i32 {
+    let (ip, gateway, mask, mac) = netstack_config();
+    kp(b"eth0  mac=\0", SHELL_COL_OK);
+    shell_print_mac(mac);
+    kp(b"\n      ip=\0", SHELL_TOK_WHITE);
+    shell_print_ip4(ip);
+    kp(b"  mask=\0", SHELL_TOK_WHITE);
+    shell_print_ip4(mask);
+    kp(b"\n      gw=\0", SHELL_TOK_WHITE);
+    shell_print_ip4(gateway);
+    kp(b"\n\0", SHELL_TOK_WHITE);
+    0
+}
+
+unsafe fn cmd_arp() -> i32 {
+    kp(b"ARP cache:\n\0", SHELL_COL_OK);
+    let count = arp_cache_len();
+    let mut shown = 0u64;
+    let mut i = 0usize;
+    while i < count {
+        if let Some((ip, mac)) = arp_cache_at(i) {
+            kp(b"  \0", SHELL_TOK_WHITE);
+            shell_print_ip4(ip);
+            kp(b"  \0", SHELL_TOK_WHITE);
+            shell_print_mac(mac);
+            kp(b"\n\0", SHELL_TOK_WHITE);
+            shown += 1;
+        }
+        i += 1;
+    }
+    if shown == 0 {
+        kp(b"  (empty)\n\0", SHELL_TOK_WHITE);
+    }
+    0
+}
+
+unsafe fn cmd_ping(n: i32) -> i32 {
+    if n < 2 {
+        kp(b"Usage: ping <a.b.c.d> [count]\n\0", SHELL_COL_ERR);
+        return 1;
+    }
+    let dst = match parse_ipv4(tok(1)) {
+        Some(ip) => ip,
+        None => {
+            kp(b"ping: invalid IPv4 address\n\0", SHELL_COL_ERR);
+            return 1;
+        }
+    };
+    let count = if n >= 3 { parse_u32(tok(2)).unwrap_or(4) } else { 4 };
+    if count == 0 || count > 100 {
+        kp(b"ping: count must be 1..100\n\0", SHELL_COL_ERR);
+        return 1;
+    }
+
+    kp(b"PING \0", SHELL_COL_OK);
+    shell_print_ip4(dst);
+    kp(b"\n\0", SHELL_TOK_WHITE);
+    let received = netstack_ping(dst, count);
+    kp(b"received \0", SHELL_TOK_WHITE);
+    shell_print_u64(received as u64);
+    kp(b"/\0", SHELL_TOK_WHITE);
+    shell_print_u64(count as u64);
+    kp(b"\n\0", SHELL_TOK_WHITE);
+    if received > 0 { 0 } else { 1 }
 }
 
 unsafe fn cmd_blkinfo() -> i32 {
@@ -1598,6 +1749,12 @@ unsafe fn shell_dispatch_tokens(n: i32) -> i32 {
         return cmd_lspci();
     } else if strcmp(cmd, b"nettest\0".as_ptr() as *const c_char) == 0 {
         return cmd_nettest();
+    } else if strcmp(cmd, b"ip\0".as_ptr() as *const c_char) == 0 {
+        return cmd_ip();
+    } else if strcmp(cmd, b"arp\0".as_ptr() as *const c_char) == 0 {
+        return cmd_arp();
+    } else if strcmp(cmd, b"ping\0".as_ptr() as *const c_char) == 0 {
+        return cmd_ping(n);
     } else if strcmp(cmd, b"pwd\0".as_ptr() as *const c_char) == 0 {
         return cmd_pwd();
     } else if strcmp(cmd, b"cd\0".as_ptr() as *const c_char) == 0 {

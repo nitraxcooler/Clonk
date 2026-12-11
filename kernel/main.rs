@@ -778,6 +778,7 @@ pub unsafe extern "C" fn _start() -> ! {
     serial_write_bytes(b"\n");
     crate::drivers::pci::pci_serial_dump();
     crate::drivers::net::net_init();
+    crate::net::netstack_init();
     kp(b"PMM initialized\n\0", 0x00FF00);
     kp(b"Paging initialized\n\0", 0x00FF00);
     kp(b"pages:\0", 0xFFFFFF);

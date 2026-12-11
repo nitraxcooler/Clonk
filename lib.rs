@@ -20,6 +20,7 @@ fn rust_panic(_info: &PanicInfo) -> ! {
 pub mod arch;
 pub mod drivers;
 pub mod fs;
+pub mod net;
 pub mod mm;
 pub mod task;
 pub mod io;

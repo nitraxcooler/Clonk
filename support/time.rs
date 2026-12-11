@@ -55,6 +55,12 @@ pub unsafe extern "C" fn time_tick() {
     }
 }
 
+/// Raw PIT tick counter; cheap enough for polling loops.
+#[no_mangle]
+pub unsafe extern "C" fn time_uptime_ticks() -> u64 {
+    UPTIME_TICKS
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn time_now(info: *mut ClonkTimeInfo) {
     if info.is_null() {
