@@ -9,6 +9,7 @@ use crate::drivers::blockdev::{
     blockdev_get_by_index, blockdev_get_count, blockdev_sector_count, blockdev_sector_size,
     BlockDevice,
 };
+use crate::drivers::net::net_loopback_self_test;
 use crate::drivers::pci::{pci_device_at, pci_device_count, PciDevice};
 use crate::fs::fat32::{VFS_ERR_NOT_DIRECTORY, VFS_TYPE_DIR, VFS_TYPE_FILE, VfsFile};
 use crate::fs::vfs::{vfs_chdir, vfs_close, vfs_create, vfs_mkdir, vfs_open, vfs_readdir, vfs_read, vfs_rmdir, vfs_resolve_path, vfs_stat, vfs_unlink, vfs_write, VFS_MAX_PATH, VFS_NAME_MAX};
@@ -394,7 +395,7 @@ unsafe fn shell_join_tokens(first: i32, count: i32, out: *mut u8, out_size: usiz
 // ---------- commands ----------
 
 unsafe fn cmd_help() -> i32 {
-    let lines: [&[u8]; 36] = [
+    let lines: [&[u8]; 37] = [
         b"  help     - Display this menu\0",
         b"  clear    - Clear the screen\0",
         b"  version  - Show kernel version\0",
@@ -408,6 +409,7 @@ unsafe fn cmd_help() -> i32 {
         b"  badalloc - Trigger out-of-memory (heap exhaustion)\0",
         b"  blkinfo  - List block devices\0",
         b"  lspci    - List PCI devices\0",
+        b"  nettest  - Run the e1000 loopback TX/RX self-test\0",
         b"  pwd      - Print current directory\0",
         b"  cd       - Change directory (cd or cd /dir)\0",
         b"  ls       - List directory (ls or ls /dir)\0",
@@ -584,6 +586,20 @@ unsafe fn cmd_lspci() -> i32 {
         i += 1;
     }
     0
+}
+
+unsafe fn cmd_nettest() -> i32 {
+    kp(b"NET: running e1000 loopback self-test...\n\0", SHELL_COL_HEAD);
+    let rc = net_loopback_self_test();
+    if rc == 0 {
+        kp(b"NET: e1000 loopback TX/RX verified\n\0", SHELL_COL_OK);
+        0
+    } else {
+        kp(b"NET: loopback self-test failed, rc=\0", SHELL_COL_ERR);
+        shell_print_u64((-rc) as u64);
+        kp(b"\n\0", SHELL_TOK_WHITE);
+        1
+    }
 }
 
 unsafe fn cmd_blkinfo() -> i32 {
@@ -1580,6 +1596,8 @@ unsafe fn shell_dispatch_tokens(n: i32) -> i32 {
         return cmd_blkinfo();
     } else if strcmp(cmd, b"lspci\0".as_ptr() as *const c_char) == 0 {
         return cmd_lspci();
+    } else if strcmp(cmd, b"nettest\0".as_ptr() as *const c_char) == 0 {
+        return cmd_nettest();
     } else if strcmp(cmd, b"pwd\0".as_ptr() as *const c_char) == 0 {
         return cmd_pwd();
     } else if strcmp(cmd, b"cd\0".as_ptr() as *const c_char) == 0 {
