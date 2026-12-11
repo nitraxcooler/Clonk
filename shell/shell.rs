@@ -9,6 +9,7 @@ use crate::drivers::blockdev::{
     blockdev_get_by_index, blockdev_get_count, blockdev_sector_count, blockdev_sector_size,
     BlockDevice,
 };
+use crate::drivers::pci::{pci_device_at, pci_device_count, PciDevice};
 use crate::fs::fat32::{VFS_ERR_NOT_DIRECTORY, VFS_TYPE_DIR, VFS_TYPE_FILE, VfsFile};
 use crate::fs::vfs::{vfs_chdir, vfs_close, vfs_create, vfs_mkdir, vfs_open, vfs_readdir, vfs_read, vfs_rmdir, vfs_resolve_path, vfs_stat, vfs_unlink, vfs_write, VFS_MAX_PATH, VFS_NAME_MAX};
 use crate::mm::heap::{heap_get_stats, heap_init, heap_is_initialized, heap_self_test, kfree, kmalloc, HeapStats};
@@ -393,7 +394,7 @@ unsafe fn shell_join_tokens(first: i32, count: i32, out: *mut u8, out_size: usiz
 // ---------- commands ----------
 
 unsafe fn cmd_help() -> i32 {
-    let lines: [&[u8]; 35] = [
+    let lines: [&[u8]; 36] = [
         b"  help     - Display this menu\0",
         b"  clear    - Clear the screen\0",
         b"  version  - Show kernel version\0",
@@ -406,6 +407,7 @@ unsafe fn cmd_help() -> i32 {
         b"  pfault   - Trigger a deliberate page fault\0",
         b"  badalloc - Trigger out-of-memory (heap exhaustion)\0",
         b"  blkinfo  - List block devices\0",
+        b"  lspci    - List PCI devices\0",
         b"  pwd      - Print current directory\0",
         b"  cd       - Change directory (cd or cd /dir)\0",
         b"  ls       - List directory (ls or ls /dir)\0",
@@ -540,6 +542,47 @@ unsafe fn cmd_badalloc() -> i32 {
         return 1;
     }
     kp(b"Allocation failed safely.\n\0", SHELL_COL_OK);
+    0
+}
+
+unsafe fn shell_print_hex2(value: u8) {
+    let d = b"0123456789ABCDEF";
+    kputc(d[(value >> 4) as usize], SHELL_TOK_WHITE);
+    kputc(d[(value & 0xF) as usize], SHELL_TOK_WHITE);
+}
+
+unsafe fn shell_print_hex4(value: u16) {
+    shell_print_hex2((value >> 8) as u8);
+    shell_print_hex2((value & 0xFF) as u8);
+}
+
+unsafe fn cmd_lspci() -> i32 {
+    let count = pci_device_count();
+    kp(b"PCI devices: \0", SHELL_COL_OK);
+    shell_print_u64(count as u64);
+    kp(b"\n\0", SHELL_TOK_WHITE);
+    let mut i = 0usize;
+    while i < count {
+        let mut dev = core::mem::zeroed::<PciDevice>();
+        if pci_device_at(i, &mut dev) == 0 {
+            kp(b"  \0", SHELL_TOK_WHITE);
+            shell_print_hex2(dev.bus);
+            kp(b":\0", SHELL_TOK_WHITE);
+            shell_print_hex2(dev.device);
+            kp(b".\0", SHELL_TOK_WHITE);
+            shell_print_hex2(dev.function);
+            kp(b"  \0", SHELL_TOK_WHITE);
+            shell_print_hex4(dev.vendor);
+            kp(b":\0", SHELL_TOK_WHITE);
+            shell_print_hex4(dev.device_id);
+            kp(b"  class \0", SHELL_TOK_WHITE);
+            shell_print_hex2(dev.class);
+            kp(b":\0", SHELL_TOK_WHITE);
+            shell_print_hex2(dev.subclass);
+            kp(b"\n\0", SHELL_TOK_WHITE);
+        }
+        i += 1;
+    }
     0
 }
 
@@ -1535,6 +1578,8 @@ unsafe fn shell_dispatch_tokens(n: i32) -> i32 {
         return cmd_badalloc();
     } else if strcmp(cmd, b"blkinfo\0".as_ptr() as *const c_char) == 0 {
         return cmd_blkinfo();
+    } else if strcmp(cmd, b"lspci\0".as_ptr() as *const c_char) == 0 {
+        return cmd_lspci();
     } else if strcmp(cmd, b"pwd\0".as_ptr() as *const c_char) == 0 {
         return cmd_pwd();
     } else if strcmp(cmd, b"cd\0".as_ptr() as *const c_char) == 0 {

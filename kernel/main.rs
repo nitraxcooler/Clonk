@@ -772,6 +772,12 @@ pub unsafe extern "C" fn _start() -> ! {
     crate::drivers::acpi::acpi_init();
     crate::drivers::apic::apic_init(crate::drivers::acpi::acpi_lapic_base());
     crate::drivers::apic::ioapic_init();
+    let pci_devices = crate::drivers::pci::pci_scan();
+    serial_write_bytes(b"PCI: devices=");
+    serial_dec(pci_devices as u64);
+    serial_write_bytes(b"\n");
+    crate::drivers::pci::pci_serial_dump();
+    crate::drivers::net::net_init();
     kp(b"PMM initialized\n\0", 0x00FF00);
     kp(b"Paging initialized\n\0", 0x00FF00);
     kp(b"pages:\0", 0xFFFFFF);

@@ -13,6 +13,43 @@ pub const PCI_CLASS_STORAGE: u8 = 0x01;
 pub const PCI_SUBCLASS_SATA: u8 = 0x06;
 pub const PCI_PROGIF_AHCI: u8 = 0x01;
 
+pub const PCI_CLASS_NETWORK: u8 = 0x02;
+pub const PCI_SUBCLASS_ETHERNET: u8 = 0x00;
+
+pub const PCI_MAX_DEVICES: usize = 128;
+
+/// One discovered PCI function.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PciDevice {
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+    pub vendor: u16,
+    pub device_id: u16,
+    pub revision: u8,
+    pub prog_if: u8,
+    pub subclass: u8,
+    pub class: u8,
+    pub header_type: u8,
+}
+
+const EMPTY_DEVICE: PciDevice = PciDevice {
+    bus: 0,
+    device: 0,
+    function: 0,
+    vendor: 0,
+    device_id: 0,
+    revision: 0,
+    prog_if: 0,
+    subclass: 0,
+    class: 0,
+    header_type: 0,
+};
+
+static mut PCI_DEVICES: [PciDevice; PCI_MAX_DEVICES] = [EMPTY_DEVICE; PCI_MAX_DEVICES];
+static mut PCI_DEVICE_COUNT: usize = 0;
+
 pub const PCI_COMMAND_MEMORY: u32 = 0x02;
 pub const PCI_COMMAND_MASTER: u32 = 0x04;
 
@@ -50,6 +87,103 @@ pub unsafe extern "C" fn pci_config_write_dword(bus: u8, device: u8, function: u
 pub unsafe extern "C" fn pci_config_read_byte(bus: u8, device: u8, function: u8, offset: u8) -> u8 {
     let dword = pci_config_read_dword(bus, device, function, offset & 0xFC);
     ((dword >> ((offset as u32 & 3) * 8)) & 0xFF) as u8
+}
+
+/// Enumerate every PCI function (type 0/1 config space, buses 0..255) and
+/// record the interesting identity fields. Returns the number of functions
+/// found. Safe to call more than once; the table is rebuilt each time.
+#[no_mangle]
+pub unsafe extern "C" fn pci_scan() -> usize {
+    PCI_DEVICE_COUNT = 0;
+    let mut bus: u16 = 0;
+    while bus < 256 {
+        let mut device: u8 = 0;
+        while device < 32 {
+            let id = pci_config_read_dword(bus as u8, device, 0, 0x00);
+            if id == 0xFFFF_FFFF || (id & 0xFFFF) == 0xFFFF {
+                device += 1;
+                continue;
+            }
+            let header = pci_config_read_byte(bus as u8, device, 0, 0x0E);
+            let functions: u8 = if header & 0x80 != 0 { 8 } else { 1 };
+            let mut function: u8 = 0;
+            while function < functions {
+                let id = pci_config_read_dword(bus as u8, device, function, 0x00);
+                let vendor = (id & 0xFFFF) as u16;
+                if vendor != 0xFFFF {
+                    let class_dw = pci_config_read_dword(bus as u8, device, function, 0x08);
+                    let revision = (class_dw & 0xFF) as u8;
+                    let prog_if = ((class_dw >> 8) & 0xFF) as u8;
+                    let subclass = ((class_dw >> 16) & 0xFF) as u8;
+                    let class = ((class_dw >> 24) & 0xFF) as u8;
+                    let header_function =
+                        pci_config_read_byte(bus as u8, device, function, 0x0E);
+                    if PCI_DEVICE_COUNT < PCI_MAX_DEVICES {
+                        PCI_DEVICES[PCI_DEVICE_COUNT] = PciDevice {
+                            bus: bus as u8,
+                            device,
+                            function,
+                            vendor,
+                            device_id: (id >> 16) as u16,
+                            revision,
+                            prog_if,
+                            subclass,
+                            class,
+                            header_type: header_function,
+                        };
+                        PCI_DEVICE_COUNT += 1;
+                    }
+                }
+                function += 1;
+            }
+            device += 1;
+        }
+        bus += 1;
+    }
+    PCI_DEVICE_COUNT
+}
+
+/// Print every discovered PCI function to COM1 (boot diagnostics).
+pub unsafe fn pci_serial_dump() {
+    use crate::support::serial::{serial_put_hex, serial_putc, serial_puts};
+
+    let mut i = 0usize;
+    while i < PCI_DEVICE_COUNT {
+        let d = PCI_DEVICES[i];
+        serial_puts(b"PCI: ");
+        let digits = b"0123456789ABCDEF";
+        serial_putc(digits[(d.bus >> 4) as usize]);
+        serial_putc(digits[(d.bus & 0xF) as usize]);
+        serial_putc(b':');
+        serial_putc(digits[(d.device >> 4) as usize]);
+        serial_putc(digits[(d.device & 0xF) as usize]);
+        serial_putc(b'.');
+        serial_putc(b'0' + d.function);
+        serial_puts(b" vendor=");
+        serial_put_hex(d.vendor as u64);
+        serial_puts(b" device=");
+        serial_put_hex(d.device_id as u64);
+        serial_puts(b" class=");
+        serial_put_hex(d.class as u64);
+        serial_putc(b':');
+        serial_put_hex(d.subclass as u64);
+        serial_putc(b'\n');
+        i += 1;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pci_device_count() -> usize {
+    PCI_DEVICE_COUNT
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pci_device_at(index: usize, out: *mut PciDevice) -> i32 {
+    if out.is_null() || index >= PCI_DEVICE_COUNT {
+        return -1;
+    }
+    *out = PCI_DEVICES[index];
+    0
 }
 
 #[no_mangle]
