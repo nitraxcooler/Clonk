@@ -12,7 +12,7 @@ use crate::drivers::blockdev::{
     blockdev_read_sectors, blockdev_sector_count, blockdev_sector_size, blockdev_write_sectors,
     BlockDevice, BLOCKDEV_SECTOR_SIZE,
 };
-use crate::fs::clonkfs::{clonkfs_mount, clonkfs_ops, ClonkfsFs};
+use crate::fs::clonkfs::{clonkfs_health, clonkfs_mount, clonkfs_ops, ClonkfsFs, ClonkfsHealth};
 use crate::fs::fat32::{fat32_mount, fat32_ops, Fat32Fs, VFS_TYPE_DIR, VfsFsOps};
 use crate::fs::vfs::{vfs_close, vfs_do_mount, vfs_init, vfs_open, vfs_readdir, vfs_read, VFS_NAME_MAX};
 use crate::io::keyboard::{keyboard_process_pending, keyboard_take_user_respawn_request, keyboard_wait_for_event};
@@ -315,6 +315,8 @@ static mut CLONKFS_ROOT: ClonkfsFs = ClonkfsFs {
     inode_bitmap: ptr::null_mut(),
     data_bitmap: ptr::null_mut(),
     valid: 0,
+    checksum_ok: 0,
+    bitmap_repairs: 0,
 };
 static mut BOOT_FAT32: Fat32Fs = unsafe { core::mem::zeroed() };
 
@@ -332,6 +334,22 @@ unsafe fn mount_clonkfs_root(dev: *mut BlockDevice) -> bool {
         return false;
     }
     serial_write_bytes(b"ROOTFS: ClonkFS mounted at /\n");
+    let mut health: ClonkfsHealth = core::mem::zeroed();
+    if clonkfs_health(&mut health as *mut ClonkfsHealth) == 0 {
+        serial_write_bytes(b"ROOTFS: ClonkFS fsck checksum=");
+        serial_write_bytes(if health.checksum_ok != 0 { b"ok" } else { b"BAD" });
+        serial_write_bytes(b" repairs=");
+        serial_dec(health.bitmap_repairs as u64);
+        serial_write_bytes(b" free_blocks=");
+        serial_dec(health.free_blocks as u64);
+        serial_write_bytes(b"/");
+        serial_dec(health.total_blocks as u64);
+        serial_write_bytes(b" free_inodes=");
+        serial_dec(health.free_inodes as u64);
+        serial_write_bytes(b"/");
+        serial_dec(health.inode_count as u64);
+        serial_write_bytes(b"\n");
+    }
     kp(b"ClonkFS mounted at /\n\0", 0x00FF00);
     true
 }

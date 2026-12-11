@@ -12,6 +12,7 @@ use crate::drivers::blockdev::{
 use crate::drivers::net::net_loopback_self_test;
 use crate::drivers::pci::{pci_device_at, pci_device_count, PciDevice};
 use crate::fs::fat32::{VFS_ERR_NOT_DIRECTORY, VFS_TYPE_DIR, VFS_TYPE_FILE, VfsFile};
+use crate::fs::clonkfs::{clonkfs_health, ClonkfsHealth};
 use crate::fs::vfs::{vfs_chdir, vfs_close, vfs_create, vfs_mkdir, vfs_open, vfs_readdir, vfs_read, vfs_rmdir, vfs_resolve_path, vfs_stat, vfs_truncate, vfs_unlink, vfs_write, VFS_MAX_PATH, VFS_NAME_MAX};
 use crate::mm::heap::{heap_get_stats, heap_init, heap_is_initialized, heap_self_test, kfree, kmalloc, HeapStats};
 use crate::mm::pmm::{pmm_get_free_pages, pmm_get_total_memory, pmm_get_usable_memory, pmm_get_used_pages, pmm_is_initialized, pmm_self_test};
@@ -400,7 +401,7 @@ unsafe fn shell_join_tokens(first: i32, count: i32, out: *mut u8, out_size: usiz
 // ---------- commands ----------
 
 unsafe fn cmd_help() -> i32 {
-    let lines: [&[u8]; 46] = [
+    let lines: [&[u8]; 47] = [
         b"  help     - Display this menu\0",
         b"  clear    - Clear the screen\0",
         b"  version  - Show kernel version\0",
@@ -414,6 +415,7 @@ unsafe fn cmd_help() -> i32 {
         b"  badalloc - Trigger out-of-memory (heap exhaustion)\0",
         b"  blkinfo  - List block devices\0",
         b"  lspci    - List PCI devices\0",
+        b"  fsck     - Check ClonkFS metadata health\0",
         b"  nettest  - Run the e1000 loopback TX/RX self-test\0",
         b"  ip       - Show the IPv4 configuration\0",
         b"  arp      - Show the ARP cache\0",
@@ -570,6 +572,48 @@ unsafe fn shell_print_hex2(value: u8) {
 unsafe fn shell_print_hex4(value: u16) {
     shell_print_hex2((value >> 8) as u8);
     shell_print_hex2((value & 0xFF) as u8);
+}
+
+unsafe fn cmd_fsck() -> i32 {
+    let mut health: ClonkfsHealth = core::mem::zeroed();
+    if clonkfs_health(&mut health as *mut ClonkfsHealth) != 0 {
+        kp(b"fsck: no ClonkFS mounted\n\0", SHELL_COL_ERR);
+        return 1;
+    }
+    kp(b"ClonkFS health:\n\0", SHELL_COL_HEAD);
+    kp(b"  metadata checksum: \0", SHELL_TOK_WHITE);
+    if health.checksum_ok != 0 {
+        kp(b"OK\n\0", SHELL_COL_OK);
+    } else {
+        kp(b"MISMATCH\n\0", SHELL_COL_ERR);
+    }
+    kp(b"  bitmap repairs:    \0", SHELL_TOK_WHITE);
+    shell_print_u64(health.bitmap_repairs as u64);
+    kp(b"\n  blocks:            \0", SHELL_TOK_WHITE);
+    shell_print_u64(health.free_blocks as u64);
+    kp(b" free / \0", SHELL_TOK_WHITE);
+    shell_print_u64(health.total_blocks as u64);
+    kp(b" total\n  inodes:            \0", SHELL_TOK_WHITE);
+    shell_print_u64(health.free_inodes as u64);
+    kp(b" free / \0", SHELL_TOK_WHITE);
+    shell_print_u64(health.inode_count as u64);
+    kp(b" total\n\0", SHELL_TOK_WHITE);
+    serial_puts(b"FSCK: checksum=");
+    serial_puts(if health.checksum_ok != 0 { b"ok" } else { b"bad" });
+    serial_puts(b" repairs=");
+    serial_put_dec(health.bitmap_repairs as u64);
+    serial_puts(b" free_blocks=");
+    serial_put_dec(health.free_blocks as u64);
+    serial_puts(b" free_inodes=");
+    serial_put_dec(health.free_inodes as u64);
+    serial_putc(b'\n');
+    if health.checksum_ok != 0 && health.bitmap_repairs == 0 {
+        kp(b"  status: Fresh\n\0", SHELL_COL_OK);
+        0
+    } else {
+        kp(b"  status: Moldy\n\0", SHELL_COL_ERR);
+        1
+    }
 }
 
 unsafe fn cmd_lspci() -> i32 {
@@ -1918,6 +1962,8 @@ unsafe fn shell_dispatch_tokens(n: i32) -> i32 {
         return cmd_blkinfo();
     } else if strcmp(cmd, b"lspci\0".as_ptr() as *const c_char) == 0 {
         return cmd_lspci();
+    } else if strcmp(cmd, b"fsck\0".as_ptr() as *const c_char) == 0 {
+        return cmd_fsck();
     } else if strcmp(cmd, b"nettest\0".as_ptr() as *const c_char) == 0 {
         return cmd_nettest();
     } else if strcmp(cmd, b"ip\0".as_ptr() as *const c_char) == 0 {

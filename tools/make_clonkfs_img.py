@@ -4,6 +4,7 @@
 import argparse
 import os
 import struct
+import zlib
 
 SECTOR = 512
 # Must match sizeof(clonkfs_inode) in c/fs/clonkfs.h.
@@ -90,9 +91,6 @@ def make_image(path, sectors=4096, programs=None):
 
     # Data-bitmap bit 0 maps to data_region_block, so metadata blocks are
     # outside the bitmap and must not be reserved here.
-    for bit in range(0, inode_count):
-        if bit in (0, 1):
-            set_bitmap(inode_bitmap, bit)
 
     # Root inode
     root_inode_id = 1
@@ -164,6 +162,8 @@ def make_image(path, sectors=4096, programs=None):
     inode_table[(2 - 1) * INODE_SIZE:2 * INODE_SIZE] = welcome
     inode_table[(3 - 1) * INODE_SIZE:3 * INODE_SIZE] = hello
     inode_table[(4 - 1) * INODE_SIZE:4 * INODE_SIZE] = exitf
+    for inode_id in (2, 3, 4, 5, 6):
+        set_bitmap(inode_bitmap, inode_id)
 
     # Directory blocks for PROGRAMS and TESTS
     programs_block = alloc_data_block()
@@ -229,10 +229,38 @@ def make_image(path, sectors=4096, programs=None):
         if 'EXIT.ELF' in programs:
             embed_program(4, programs['EXIT.ELF'])
 
+    # Recompute bitmaps from inode table so the generated image matches the
+    # kernel's mount-time repair logic (avoids spurious repair counts).
+    inode_bitmap = bytearray(inode_bitmap_blocks * SECTOR)
+    data_bitmap = bytearray(data_bitmap_blocks * SECTOR)
+    for ino in range(1, inode_count):
+        off = (ino - 1) * INODE_SIZE
+        flags = struct.unpack_from('<I', inode_table, off + 8)[0]
+        if not (flags & 1):
+            continue
+        set_bitmap(inode_bitmap, ino)
+        directs = [struct.unpack_from('<I', inode_table, off + 24 + j * 4)[0] for j in range(12)]
+        indirect = struct.unpack_from('<I', inode_table, off + 72)[0]
+        def mark_data(block):
+            if block >= data_region_block and block < sectors:
+                set_bitmap(data_bitmap, block - data_region_block)
+        for b in directs:
+            mark_data(b)
+        if indirect >= data_region_block and indirect < sectors:
+            mark_data(indirect)
+            blk = image[indirect * SECTOR:(indirect + 1) * SECTOR]
+            for e in range(SECTOR // 4):
+                mark_data(struct.unpack_from('<I', blk, e * 4)[0])
+
     # Write bitmap and inode table to image
     image[SECTOR:SECTOR + (inode_bitmap_blocks * SECTOR)] = inode_bitmap
     image[(1 + inode_bitmap_blocks) * SECTOR:(1 + inode_bitmap_blocks + data_bitmap_blocks) * SECTOR] = data_bitmap
     inode_table_offset = (1 + inode_bitmap_blocks + data_bitmap_blocks) * SECTOR
+    # Inode-table checksum lives in the last four bytes and is computed with
+    # that field zeroed.
+    struct.pack_into('<I', inode_table, len(inode_table) - 4, 0)
+    table_crc = zlib.crc32(inode_table) & 0xFFFFFFFF
+    struct.pack_into('<I', inode_table, len(inode_table) - 4, table_crc)
     image[inode_table_offset:inode_table_offset + inode_table_blocks * SECTOR] = inode_table
 
     # Root directory data must be exactly one block.
@@ -243,6 +271,13 @@ def make_image(path, sectors=4096, programs=None):
             break
         root_dir[i:i + DIR_ENTRY_SIZE] = entry
     image[root_block * SECTOR:(root_block + 1) * SECTOR] = root_dir
+
+    # Superblock checksum, computed over the 512-byte block with the checksum
+    # field zeroed. The metadata-checksum feature flag is already set above.
+    struct.pack_into('<I', superblock, 60, 0)
+    sb_crc = zlib.crc32(superblock) & 0xFFFFFFFF
+    struct.pack_into('<I', superblock, 60, sb_crc)
+    image[0:SECTOR] = superblock
 
     os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
     with open(path, 'wb') as fp:

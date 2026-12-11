@@ -91,6 +91,19 @@ pub struct ClonkfsFs {
     pub inode_bitmap: *mut u8,
     pub data_bitmap: *mut u8,
     pub valid: i32,
+    pub checksum_ok: u32,
+    pub bitmap_repairs: u32,
+}
+
+#[repr(C)]
+pub struct ClonkfsHealth {
+    pub valid: u32,
+    pub checksum_ok: u32,
+    pub bitmap_repairs: u32,
+    pub total_blocks: u32,
+    pub free_blocks: u32,
+    pub inode_count: u32,
+    pub free_inodes: u32,
 }
 
 #[repr(C)]
@@ -136,9 +149,13 @@ pub unsafe extern "C" fn clonkfs_format(dev: *mut BlockDevice) -> i32 {
         let mut sb_buf: [u8; 512] = [0u8; 512];
         let mut inode_bitmap_buf = [0u8; 512];
         let mut data_bitmap_buf = [0u8; 512];
-        let mut inode_table_buf = [0u8; 512];
         let mut root_entry_buf = [0u8; 512];
 
+        let mut mi = 0usize;
+        while mi < 8 {
+            sb_buf[mi] = CLONKFS_MAGIC[mi];
+            mi += 1;
+        }
         clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_VERSION, CLONKFS_VERSION as u32);
         clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_BLOCK_SIZE, CLONKFS_BLOCK_SIZE);
         clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_TOTAL_BLOCKS, (*dev).sector_count as u32);
@@ -201,18 +218,32 @@ pub unsafe extern "C" fn clonkfs_format(dev: *mut BlockDevice) -> i32 {
             return -1;
         }
 
-        unsafe {
-            memset(inode_table_buf.as_mut_ptr() as *mut c_void, 0, 512);
-            clonkfs_write_u32(inode_table_buf.as_mut_ptr() as *mut u8, CLONKFS_INODE_ID, root_inode_id);
-            clonkfs_write_u32(inode_table_buf.as_mut_ptr() as *mut u8, CLONKFS_INODE_PARENT, 0);
-            clonkfs_write_u32(inode_table_buf.as_mut_ptr() as *mut u8, CLONKFS_INODE_FLAGS, CLONKFS_FLAG_ALLOCATED | CLONKFS_FLAG_DIR);
-            clonkfs_write_u32(inode_table_buf.as_mut_ptr() as *mut u8, CLONKFS_INODE_TYPE, CLONKFS_TYPE_DIR);
-            clonkfs_write_u64(inode_table_buf.as_mut_ptr() as *mut u8, CLONKFS_INODE_SIZE, 80);
-            clonkfs_write_u32(inode_table_buf.as_mut_ptr() as *mut u8, CLONKFS_INODE_DIRECT_0, root_data_block);
-        }
-        if blockdev_write_sectors(dev, (1 + inode_bitmap_blocks + data_bitmap_blocks) as u64, 1, inode_table_buf.as_mut_ptr() as *const u8) != 0 {
+        let table_size: usize = (inode_table_blocks * CLONKFS_BLOCK_SIZE_512) as usize;
+        let table: *mut u8 = kmalloc(table_size) as *mut u8;
+        if table.is_null() {
             return -1;
         }
+        unsafe {
+            memset(table as *mut c_void, 0, table_size);
+            clonkfs_write_u32(table, CLONKFS_INODE_ID, root_inode_id);
+            clonkfs_write_u32(table, CLONKFS_INODE_PARENT, 0);
+            clonkfs_write_u32(table, CLONKFS_INODE_FLAGS, CLONKFS_FLAG_ALLOCATED | CLONKFS_FLAG_DIR);
+            clonkfs_write_u32(table, CLONKFS_INODE_TYPE, CLONKFS_TYPE_DIR);
+            clonkfs_write_u64(table, CLONKFS_INODE_SIZE, 80);
+            clonkfs_write_u32(table, CLONKFS_INODE_DIRECT_0, root_data_block);
+            let table_sum = clonkfs_compute_checksum(table as *const u8, table_size - 4);
+            clonkfs_write_u32(table, table_size - 4, table_sum);
+        }
+        if blockdev_write_sectors(
+            dev,
+            (1 + inode_bitmap_blocks + data_bitmap_blocks) as u64,
+            inode_table_blocks,
+            table as *const u8,
+        ) != 0 {
+            kfree(table as *mut c_void);
+            return -1;
+        }
+        kfree(table as *mut c_void);
 
         unsafe {
             memset(root_entry_buf.as_mut_ptr() as *mut c_void, 0, 512);
@@ -225,6 +256,9 @@ pub unsafe extern "C" fn clonkfs_format(dev: *mut BlockDevice) -> i32 {
             return -1;
         }
 
+        clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_CHECKSUM, 0);
+        let sb_sum = clonkfs_compute_checksum(sb_buf.as_ptr() as *const u8, 512);
+        clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_CHECKSUM, sb_sum);
         if blockdev_write_sectors(dev, 0, 1, sb_buf.as_mut_ptr() as *const u8) != 0 {
             return -1;
         }
@@ -290,27 +324,37 @@ unsafe fn clonkfs_repair_bitmaps(fs: *mut ClonkfsFs) {
     }
     let cur_i = (*fs).inode_bitmap;
     let cur_d = (*fs).data_bitmap;
-    let mut diff = false;
+    let mut repairs: u32 = 0;
     let mut k = 0;
     while k < inode_bytes {
-        if unsafe { *cur_i.add(k) } != unsafe { *exp_i.add(k) } { diff = true; break; }
+        if unsafe { *cur_i.add(k) } != unsafe { *exp_i.add(k) } {
+            repairs += 1;
+        }
         k += 1;
     }
-    if !diff {
-        k = 0;
-        while k < data_bytes {
-            if unsafe { *cur_d.add(k) } != unsafe { *exp_d.add(k) } { diff = true; break; }
-            k += 1;
+    k = 0;
+    while k < data_bytes {
+        if unsafe { *cur_d.add(k) } != unsafe { *exp_d.add(k) } {
+            repairs += 1;
         }
+        k += 1;
     }
-    if diff {
+    if repairs > 0 {
+        crate::support::serial::serial_puts(b"CLONKFS: bitmap repairs=");
+        crate::support::serial::serial_put_dec(repairs as u64);
+        crate::support::serial::serial_putc(b'\n');
+    }
+    if repairs > 0 {
         unsafe { memcpy(cur_i as *mut c_void, exp_i as *const c_void, inode_bytes) };
         unsafe { memcpy(cur_d as *mut c_void, exp_d as *const c_void, data_bytes) };
         clonkfs_bitmap_sync(fs);
     }
+    (*fs).bitmap_repairs = repairs;
     kfree(exp_i as *mut c_void);
     kfree(exp_d as *mut c_void);
 }
+
+static mut LAST_FS: *mut ClonkfsFs = core::ptr::null_mut();
 
 #[no_mangle]
 pub unsafe extern "C" fn clonkfs_mount(dev: *mut BlockDevice, fs: *mut ClonkfsFs) -> i32 {
@@ -332,7 +376,9 @@ pub unsafe extern "C" fn clonkfs_mount(dev: *mut BlockDevice, fs: *mut ClonkfsFs
         return -1;
     }
     if clonkfs_sb_u32(fs, CLONKFS_SB_FEATURE_FLAGS) & CLONKFS_FEATURE_METADATA_CHECKSUM != 0 {
-        clonkfs_verify_metadata_checksums(fs);
+        f.checksum_ok = if clonkfs_verify_metadata_checksums(fs) == 0 { 1 } else { 0 };
+    } else {
+        f.checksum_ok = 1;
     }
     let inode_bitmap_size: usize = (clonkfs_sb_u32(fs, CLONKFS_SB_INODE_BITMAP_BLOCKS) * CLONKFS_BLOCK_SIZE_512) as usize;
     let data_bitmap_size: usize = (clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCKS) * CLONKFS_BLOCK_SIZE_512) as usize;
@@ -353,6 +399,40 @@ pub unsafe extern "C" fn clonkfs_mount(dev: *mut BlockDevice, fs: *mut ClonkfsFs
     }
     clonkfs_repair_bitmaps(fs);
     f.valid = 1;
+    LAST_FS = fs;
+    0
+}
+
+unsafe fn clonkfs_bitmap_free(bitmap: *const u8, first: u32, end: u32) -> u32 {
+    let mut free: u32 = 0;
+    let mut bit = first;
+    while bit < end {
+        let byte = core::ptr::read_volatile(bitmap.add((bit / 8) as usize));
+        if byte & (1u8 << (bit % 8)) == 0 {
+            free += 1;
+        }
+        bit += 1;
+    }
+    free
+}
+
+/// Report the state of the most recently mounted ClonkFS instance.
+pub unsafe fn clonkfs_health(out: *mut ClonkfsHealth) -> i32 {
+    let fs = LAST_FS;
+    if fs.is_null() || out.is_null() || (*fs).valid == 0 {
+        return -1;
+    }
+    let total = clonkfs_sb_u32(fs, CLONKFS_SB_TOTAL_BLOCKS);
+    let region = clonkfs_sb_u32(fs, CLONKFS_SB_DATA_REGION_BLOCK);
+    let inode_count = clonkfs_sb_u32(fs, CLONKFS_SB_INODE_COUNT);
+    let h = &mut *out;
+    h.valid = 1;
+    h.checksum_ok = (*fs).checksum_ok;
+    h.bitmap_repairs = (*fs).bitmap_repairs;
+    h.total_blocks = total;
+    h.free_blocks = clonkfs_bitmap_free((*fs).data_bitmap, region, total);
+    h.inode_count = inode_count;
+    h.free_inodes = clonkfs_bitmap_free((*fs).inode_bitmap, 1, inode_count);
     0
 }
 
@@ -1138,7 +1218,9 @@ unsafe fn clonkfs_verify_metadata_checksums(fs: *mut ClonkfsFs) -> i32 {
             return -1;
         }
         let table_stored: u32 = clonkfs_read_u32(table, table_size - 4);
+        clonkfs_write_u32(table, table_size - 4, 0);
         let table_computed: u32 = clonkfs_compute_checksum(table, table_size);
+        clonkfs_write_u32(table, table_size - 4, table_stored);
         kfree(table as *mut c_void);
         if table_stored != table_computed {
             return -1;
