@@ -703,6 +703,200 @@ unsafe fn dhcp_exchange() -> Option<DhcpMsg> {
     dhcp_wait(DHCP_ACK, TICKS_PER_SECOND * 3)
 }
 
+// ---------- DNS ----------
+
+const DNS_PORT: u16 = 53;
+const DNS_LOCAL_PORT: u16 = 49152;
+const DNS_QUERY_ID: u16 = 0x434C;
+
+fn build_dns_query(buf: &mut [u8; 512], name: &[u8]) -> Option<usize> {
+    let mut o = 12usize;
+    let mut start = 0usize;
+    let mut labels = 0usize;
+    let mut i = 0usize;
+    loop {
+        let c = if i < name.len() { name[i] } else { 0 };
+        if c == b'.' || c == 0 {
+            let len = i - start;
+            if len == 0 || len > 63 {
+                return None;
+            }
+            if o + 1 + len >= buf.len() {
+                return None;
+            }
+            buf[o] = len as u8;
+            buf[o + 1..o + 1 + len].copy_from_slice(&name[start..i]);
+            o += 1 + len;
+            labels += 1;
+            start = i + 1;
+            if c == 0 {
+                break;
+            }
+        } else if o >= buf.len() {
+            return None;
+        }
+        i += 1;
+        if i > 253 {
+            return None;
+        }
+    }
+    if labels == 0 || o + 5 > buf.len() {
+        return None;
+    }
+    buf[o] = 0;
+    o += 1;
+    write_be16(buf, o, 1); // QTYPE A
+    write_be16(buf, o + 2, 1); // QCLASS IN
+    o += 4;
+
+    buf[0..12].fill(0);
+    write_be16(buf, 0, DNS_QUERY_ID);
+    write_be16(buf, 2, 0x0100); // recursion desired
+    write_be16(buf, 4, 1); // one question
+    Some(o)
+}
+
+fn dns_skip_name(frame: &[u8], mut i: usize) -> Option<usize> {
+    loop {
+        if i >= frame.len() {
+            return None;
+        }
+        let len = frame[i];
+        if len == 0 {
+            return Some(i + 1);
+        }
+        if len & 0xC0 == 0xC0 {
+            return if i + 2 <= frame.len() { Some(i + 2) } else { None };
+        }
+        i += 1 + len as usize;
+    }
+}
+
+fn parse_dns_response(frame: &[u8], want_id: u16) -> Option<[u8; 4]> {
+    if frame.len() < ETH_HDR_LEN + 20 + 8 + 12 || read_be16(frame, 12) != ETHERTYPE_IPV4 {
+        return None;
+    }
+    let ip = ETH_HDR_LEN;
+    let version_ihl = frame[ip];
+    if version_ihl >> 4 != 4 {
+        return None;
+    }
+    let ihl = ((version_ihl & 0x0F) as usize) * 4;
+    if ihl < 20 || frame[ip + 9] != IP_PROTO_UDP {
+        return None;
+    }
+    let udp = ip + ihl;
+    if udp + 8 > frame.len()
+        || read_be16(frame, udp) != DNS_PORT
+        || read_be16(frame, udp + 2) != DNS_LOCAL_PORT
+    {
+        return None;
+    }
+    let udp_len = read_be16(frame, udp + 4) as usize;
+    if udp_len < 8 + 12 || udp + udp_len > frame.len() {
+        return None;
+    }
+    let dns = udp + 8;
+    let end = udp + udp_len;
+    if read_be16(frame, dns) != want_id {
+        return None;
+    }
+    let flags = read_be16(frame, dns + 2);
+    if flags & 0x8000 == 0 || flags & 0x000F != 0 {
+        return None;
+    }
+    let questions = read_be16(frame, dns + 4) as usize;
+    let answers = read_be16(frame, dns + 6) as usize;
+    let mut i = dns + 12;
+    let mut q = 0usize;
+    while q < questions {
+        i = dns_skip_name(frame, i)? + 4;
+        q += 1;
+    }
+    let mut a = 0usize;
+    while a < answers {
+        i = dns_skip_name(frame, i)?;
+        if i + 10 > end {
+            return None;
+        }
+        let rr_type = read_be16(frame, i);
+        let rr_class = read_be16(frame, i + 2);
+        let rd_len = read_be16(frame, i + 8) as usize;
+        i += 10;
+        if i + rd_len > end {
+            return None;
+        }
+        if rr_type == 1 && rr_class == 1 && rd_len == 4 {
+            let mut addr = [0u8; 4];
+            addr.copy_from_slice(&frame[i..i + 4]);
+            return Some(addr);
+        }
+        i += rd_len;
+        a += 1;
+    }
+    None
+}
+
+/// Resolve an A record through the configured DNS server. `name` is a
+/// NUL-terminated C string. Prints the result to COM1 for diagnostics.
+pub unsafe fn netstack_dns(name: *const u8) -> Option<[u8; 4]> {
+    if !STACK_READY || name.is_null() {
+        return None;
+    }
+    let mut name_len = 0usize;
+    while *name.add(name_len) != 0 && name_len < 254 {
+        name_len += 1;
+    }
+    if name_len == 0 || *name.add(name_len) != 0 {
+        return None;
+    }
+    let name_slice = core::slice::from_raw_parts(name, name_len);
+    let mut query = [0u8; 512];
+    let qlen = match build_dns_query(&mut query, name_slice) {
+        Some(n) => n,
+        None => return None,
+    };
+    let dst_mac = arp_resolve(DNS_IP)?;
+    serial_puts(b"NETSTACK: DNS query ");
+    let mut i = 0usize;
+    while i < name_len {
+        serial_putc(name_slice[i]);
+        i += 1;
+    }
+    serial_puts(b" via ");
+    print_ip(DNS_IP);
+    serial_putc(b'\n');
+    if !send_udp(
+        &dst_mac,
+        OUR_IP,
+        DNS_IP,
+        DNS_LOCAL_PORT,
+        DNS_PORT,
+        &query[..qlen],
+    ) {
+        return None;
+    }
+    let start = time_uptime_ticks();
+    while time_uptime_ticks().wrapping_sub(start) < TICKS_PER_SECOND * 3 {
+        let n = wait_for_frame(TICKS_PER_SECOND / 10);
+        if n <= 0 {
+            continue;
+        }
+        let frame = rx_frame(n as usize);
+        if arp_handle(frame) {
+            continue;
+        }
+        if let Some(addr) = parse_dns_response(frame, DNS_QUERY_ID) {
+            serial_puts(b"NETSTACK: DNS answer ");
+            print_ip(addr);
+            serial_putc(b'\n');
+            return Some(addr);
+        }
+    }
+    serial_puts(b"NETSTACK: DNS timeout\n");
+    None
+}
+
 // ---------- public entry points ----------
 
 /// Read the MAC, adopt the default IPv4 configuration and print it.
