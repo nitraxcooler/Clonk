@@ -12,7 +12,7 @@ use crate::drivers::blockdev::{
 use crate::drivers::net::net_loopback_self_test;
 use crate::drivers::pci::{pci_device_at, pci_device_count, PciDevice};
 use crate::fs::fat32::{VFS_ERR_NOT_DIRECTORY, VFS_TYPE_DIR, VFS_TYPE_FILE, VfsFile};
-use crate::fs::vfs::{vfs_chdir, vfs_close, vfs_create, vfs_mkdir, vfs_open, vfs_readdir, vfs_read, vfs_rmdir, vfs_resolve_path, vfs_stat, vfs_unlink, vfs_write, VFS_MAX_PATH, VFS_NAME_MAX};
+use crate::fs::vfs::{vfs_chdir, vfs_close, vfs_create, vfs_mkdir, vfs_open, vfs_readdir, vfs_read, vfs_rmdir, vfs_resolve_path, vfs_stat, vfs_truncate, vfs_unlink, vfs_write, VFS_MAX_PATH, VFS_NAME_MAX};
 use crate::mm::heap::{heap_get_stats, heap_init, heap_is_initialized, heap_self_test, kfree, kmalloc, HeapStats};
 use crate::mm::pmm::{pmm_get_free_pages, pmm_get_total_memory, pmm_get_usable_memory, pmm_get_used_pages, pmm_is_initialized, pmm_self_test};
 use crate::mm::vmm::{vm_get_active_pml4, vm_get_mapped_pages, vm_get_page_table_count, vm_is_initialized, vm_self_test};
@@ -21,6 +21,7 @@ use crate::net::{
     netstack_http_get, netstack_ping,
 };
 use crate::support::kpanic::kernel_panic;
+use crate::support::serial::{serial_put_dec, serial_putc, serial_puts};
 use crate::support::string::{strcmp, strlen, strncmp};
 
 extern "C" {
@@ -399,7 +400,7 @@ unsafe fn shell_join_tokens(first: i32, count: i32, out: *mut u8, out_size: usiz
 // ---------- commands ----------
 
 unsafe fn cmd_help() -> i32 {
-    let lines: [&[u8]; 45] = [
+    let lines: [&[u8]; 46] = [
         b"  help     - Display this menu\0",
         b"  clear    - Clear the screen\0",
         b"  version  - Show kernel version\0",
@@ -420,6 +421,7 @@ unsafe fn cmd_help() -> i32 {
         b"  dhcp     - Renew the DHCP lease\0",
         b"  dns NAME - Resolve an IPv4 address (dns example.com)\0",
         b"  http H P - Fetch http://H/P (http example.com /)\0",
+        b"  wget H P F - Save http://H/P body to file F\0",
         b"  poweroff - Shut down the machine (ACPI S5)\0",
         b"  reboot   - Reboot the machine (ACPI reset)\0",
         b"  pwd      - Print current directory\0",
@@ -784,6 +786,89 @@ unsafe fn cmd_http(n: i32) -> i32 {
     kp(b"\nHTTP: response bytes=\0", SHELL_TOK_WHITE);
     shell_print_u64(rc as u64);
     kp(b"\n\0", SHELL_TOK_WHITE);
+    0
+}
+
+unsafe fn cmd_wget(n: i32) -> i32 {
+    if n < 2 {
+        kp(b"Usage: wget <host> [path] [file]\n\0", SHELL_COL_ERR);
+        return 1;
+    }
+    let host = tok(1) as *const u8;
+    let path = if n >= 3 { tok(2) } else { b"/\0".as_ptr() as *const c_char };
+    let file = if n >= 4 { tok(3) } else { b"/INDEX.HTM\0".as_ptr() as *const c_char };
+    kp(b"wget: fetching...\n\0", SHELL_COL_HEAD);
+    let rc = netstack_http_get(host, path as *const u8);
+    if rc <= 0 {
+        kp(b"wget: request failed\n\0", SHELL_COL_ERR);
+        return 1;
+    }
+    let body = http_body();
+    let total = rc as usize;
+    let mut start = 0usize;
+    while start + 3 < total {
+        if body[start] == b'\r'
+            && body[start + 1] == b'\n'
+            && body[start + 2] == b'\r'
+            && body[start + 3] == b'\n'
+        {
+            start += 4;
+            break;
+        }
+        start += 1;
+    }
+    if start >= total {
+        kp(b"wget: malformed HTTP response\n\0", SHELL_COL_ERR);
+        return 1;
+    }
+    let len = (total - start) as u64;
+
+    let mut resolved = [0u8; VFS_MAX_PATH];
+    let mut f: VfsFile = core::mem::zeroed();
+    if !shell_resolve_path(file, resolved.as_mut_ptr(), resolved.len()) {
+        return 1;
+    }
+    let p: *const c_char = resolved.as_ptr() as *const c_char;
+    if vfs_open(p, &mut f as *mut VfsFile) != 0 {
+        if vfs_create(p) != 0 || vfs_open(p, &mut f as *mut VfsFile) != 0 {
+            kp(b"wget: cannot create \0", SHELL_COL_ERR);
+            kp_c(p, SHELL_COL_ERR);
+            kp(b"\n\0", SHELL_COL_ERR);
+            return 1;
+        }
+    }
+    let _ = vfs_truncate(&mut f as *mut VfsFile, 0);
+    let mut written: u64 = 0;
+    let cr = vfs_write(
+        &mut f as *mut VfsFile,
+        0,
+        len,
+        body.as_ptr().add(start) as *const c_void,
+        &mut written,
+    );
+    vfs_close(&mut f as *mut VfsFile);
+    if cr != 0 || written != len {
+        kp(b"wget: write failed (wrote \0", SHELL_COL_ERR);
+        shell_print_u64(written);
+        kp(b"/\0", SHELL_COL_ERR);
+        shell_print_u64(len);
+        kp(b" bytes)\n\0", SHELL_COL_ERR);
+        return 1;
+    }
+    kp(b"wget: saved \0", SHELL_COL_OK);
+    shell_print_u64(written);
+    kp(b" bytes to \0", SHELL_TOK_WHITE);
+    kp_c(p, SHELL_TOK_WHITE);
+    kp(b"\n\0", SHELL_TOK_WHITE);
+    serial_puts(b"WGET: saved ");
+    serial_put_dec(written);
+    serial_puts(b" bytes to ");
+    let mut si = 0usize;
+    while *p.add(si) != 0 {
+        serial_putc(*p.add(si) as u8);
+        si += 1;
+    }
+    serial_putc(b'\n');
     0
 }
 
@@ -1847,6 +1932,8 @@ unsafe fn shell_dispatch_tokens(n: i32) -> i32 {
         return cmd_dns(n);
     } else if strcmp(cmd, b"http\0".as_ptr() as *const c_char) == 0 {
         return cmd_http(n);
+    } else if strcmp(cmd, b"wget\0".as_ptr() as *const c_char) == 0 {
+        return cmd_wget(n);
     } else if strcmp(cmd, b"pwd\0".as_ptr() as *const c_char) == 0 {
         return cmd_pwd();
     } else if strcmp(cmd, b"cd\0".as_ptr() as *const c_char) == 0 {
