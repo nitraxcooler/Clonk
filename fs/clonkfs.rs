@@ -30,6 +30,7 @@ pub const CLONKFS_TYPE_DIR: u32 = 2;
 pub const CLONKFS_FLAG_ALLOCATED: u32 = 1;
 pub const CLONKFS_FLAG_DIR: u32 = 2;
 pub const CLONKFS_FEATURE_METADATA_CHECKSUM: u32 = 1;
+pub const CLONKFS_FEATURE_JOURNAL: u32 = 2;
 
 const CLONKFS_BLOCK_SIZE_512: u32 = 512;
 const CLONKFS_INODE_COUNT: u32 = 128;
@@ -53,6 +54,11 @@ const CLONKFS_SB_INODE_TABLE_BLOCKS: usize = 48;
 const CLONKFS_SB_DATA_REGION_BLOCK: usize = 52;
 const CLONKFS_SB_FEATURE_FLAGS: usize = 56;
 const CLONKFS_SB_CHECKSUM: usize = 60;
+const CLONKFS_SB_JOURNAL_BLOCK: usize = 64;
+
+const CLONKFS_JOURNAL_MAGIC: [u8; 4] = *b"CLJ1";
+const CLONKFS_JOURNAL_STATE_EMPTY: u32 = 0;
+const CLONKFS_JOURNAL_STATE_PENDING: u32 = 1;
 
 const CLONKFS_INODE_ID: usize = 0;
 const CLONKFS_INODE_PARENT: usize = 4;
@@ -141,7 +147,9 @@ pub unsafe extern "C" fn clonkfs_format(dev: *mut BlockDevice) -> i32 {
         clonkfs_round_up(inode_count * inode_size, CLONKFS_BLOCK_SIZE_512) / CLONKFS_BLOCK_SIZE_512;
     let inode_bitmap_blocks: u32 = 1;
     let data_bitmap_blocks: u32 = 1;
-    let data_region_block: u32 = 1 + inode_bitmap_blocks + data_bitmap_blocks + inode_table_blocks;
+    let journal_block: u32 = 1 + inode_bitmap_blocks + data_bitmap_blocks + inode_table_blocks;
+    let journal_blocks: u32 = 2;
+    let data_region_block: u32 = journal_block + journal_blocks;
     let root_data_block: u32 = data_region_block;
     let root_inode_id: u32 = 1;
 
@@ -168,8 +176,9 @@ pub unsafe extern "C" fn clonkfs_format(dev: *mut BlockDevice) -> i32 {
         clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_INODE_TABLE_BLOCK, 1 + inode_bitmap_blocks + data_bitmap_blocks);
         clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_INODE_TABLE_BLOCKS, inode_table_blocks);
         clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_DATA_REGION_BLOCK, data_region_block);
-        clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_FEATURE_FLAGS, CLONKFS_FEATURE_METADATA_CHECKSUM);
+        clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_FEATURE_FLAGS, CLONKFS_FEATURE_METADATA_CHECKSUM | CLONKFS_FEATURE_JOURNAL);
         clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_CHECKSUM, 0);
+        clonkfs_write_u32(sb_buf.as_mut_ptr() as *mut u8, CLONKFS_SB_JOURNAL_BLOCK, journal_block);
 
         let zero_buf: [u8; 512] = [0u8; 512];
         if blockdev_write_sectors(dev, 0, 1, zero_buf.as_ptr() as *const u8) != 0 {
@@ -195,6 +204,23 @@ pub unsafe extern "C" fn clonkfs_format(dev: *mut BlockDevice) -> i32 {
                 return -1;
             }
             clr += 1;
+        }
+        // zero journal blocks and root data block
+        clr = 0;
+        while clr < journal_blocks {
+            if blockdev_write_sectors(dev, (journal_block + clr) as u64, 1, zero_buf.as_ptr() as *const u8) != 0 {
+                return -1;
+            }
+            clr += 1;
+        }
+        let mut jhdr = [0u8; 512];
+        jhdr[0] = CLONKFS_JOURNAL_MAGIC[0];
+        jhdr[1] = CLONKFS_JOURNAL_MAGIC[1];
+        jhdr[2] = CLONKFS_JOURNAL_MAGIC[2];
+        jhdr[3] = CLONKFS_JOURNAL_MAGIC[3];
+        clonkfs_write_u32(jhdr.as_mut_ptr(), 4, CLONKFS_JOURNAL_STATE_EMPTY);
+        if blockdev_write_sectors(dev, journal_block as u64, 1, jhdr.as_ptr() as *const u8) != 0 {
+            return -1;
         }
         if blockdev_write_sectors(dev, data_region_block as u64, 1, zero_buf.as_ptr() as *const u8) != 0 {
             return -1;
@@ -380,6 +406,8 @@ pub unsafe extern "C" fn clonkfs_mount(dev: *mut BlockDevice, fs: *mut ClonkfsFs
     } else {
         f.checksum_ok = 1;
     }
+    // Replay any pending journal before loading bitmaps.
+    clonkfs_journal_replay(fs);
     let inode_bitmap_size: usize = (clonkfs_sb_u32(fs, CLONKFS_SB_INODE_BITMAP_BLOCKS) * CLONKFS_BLOCK_SIZE_512) as usize;
     let data_bitmap_size: usize = (clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCKS) * CLONKFS_BLOCK_SIZE_512) as usize;
     f.inode_bitmap = kmalloc(inode_bitmap_size) as *mut u8;
@@ -490,6 +518,75 @@ unsafe fn clonkfs_block_write(dev: *mut BlockDevice, block: u32, buf: *const u8)
         return -1;
     }
     blockdev_write_sectors(dev, block as u64, 1, buf)
+}
+
+unsafe fn clonkfs_journal_block(fs: *mut ClonkfsFs) -> u32 {
+    clonkfs_sb_u32(fs, CLONKFS_SB_JOURNAL_BLOCK)
+}
+
+unsafe fn clonkfs_journal_clear(fs: *mut ClonkfsFs) -> i32 {
+    let j = clonkfs_journal_block(fs);
+    if j == 0 { return 0; }
+    let mut hdr = [0u8; 512];
+    hdr[0] = CLONKFS_JOURNAL_MAGIC[0];
+    hdr[1] = CLONKFS_JOURNAL_MAGIC[1];
+    hdr[2] = CLONKFS_JOURNAL_MAGIC[2];
+    hdr[3] = CLONKFS_JOURNAL_MAGIC[3];
+    clonkfs_write_u32(hdr.as_mut_ptr(), 4, CLONKFS_JOURNAL_STATE_EMPTY);
+    if clonkfs_block_write((*fs).dev, j, hdr.as_ptr()) != 0 { return -1; }
+    blockdev_flush((*fs).dev)
+}
+
+unsafe fn clonkfs_journaled_write_block(fs: *mut ClonkfsFs, block: u32, buf: *const u8) -> i32 {
+    let j = clonkfs_journal_block(fs);
+    if j == 0 || (clonkfs_sb_u32(fs, CLONKFS_SB_FEATURE_FLAGS) & CLONKFS_FEATURE_JOURNAL) == 0 {
+        return clonkfs_block_write((*fs).dev, block, buf);
+    }
+    let mut hdr = [0u8; 512];
+    hdr[0] = CLONKFS_JOURNAL_MAGIC[0];
+    hdr[1] = CLONKFS_JOURNAL_MAGIC[1];
+    hdr[2] = CLONKFS_JOURNAL_MAGIC[2];
+    hdr[3] = CLONKFS_JOURNAL_MAGIC[3];
+    clonkfs_write_u32(hdr.as_mut_ptr(), 4, CLONKFS_JOURNAL_STATE_PENDING);
+    clonkfs_write_u32(hdr.as_mut_ptr(), 8, block);
+    let crc = clonkfs_compute_checksum(buf, 512);
+    clonkfs_write_u32(hdr.as_mut_ptr(), 12, crc);
+    // write payload then header (pending)
+    if clonkfs_block_write((*fs).dev, j + 1, buf) != 0 { return -1; }
+    if clonkfs_block_write((*fs).dev, j, hdr.as_ptr()) != 0 { return -1; }
+    if blockdev_flush((*fs).dev) != 0 { return -1; }
+    // apply target
+    if clonkfs_block_write((*fs).dev, block, buf) != 0 { return -1; }
+    if blockdev_flush((*fs).dev) != 0 { return -1; }
+    // clear journal
+    clonkfs_journal_clear(fs)
+}
+
+unsafe fn clonkfs_journal_replay(fs: *mut ClonkfsFs) {
+    let j = clonkfs_journal_block(fs);
+    if j == 0 || (clonkfs_sb_u32(fs, CLONKFS_SB_FEATURE_FLAGS) & CLONKFS_FEATURE_JOURNAL) == 0 {
+        return;
+    }
+    let mut hdr = [0u8; 512];
+    let mut payload = [0u8; 512];
+    if clonkfs_block_read((*fs).dev, j, hdr.as_mut_ptr()) != 0 { return; }
+    if hdr[0] != CLONKFS_JOURNAL_MAGIC[0] || hdr[1] != CLONKFS_JOURNAL_MAGIC[1]
+        || hdr[2] != CLONKFS_JOURNAL_MAGIC[2] || hdr[3] != CLONKFS_JOURNAL_MAGIC[3] {
+        return;
+    }
+    let state = clonkfs_read_u32(hdr.as_ptr(), 4);
+    if state != CLONKFS_JOURNAL_STATE_PENDING { return; }
+    let target = clonkfs_read_u32(hdr.as_ptr(), 8);
+    let crc = clonkfs_read_u32(hdr.as_ptr(), 12);
+    if clonkfs_block_read((*fs).dev, j + 1, payload.as_mut_ptr()) != 0 { return; }
+    if clonkfs_compute_checksum(payload.as_ptr(), 512) != crc { return; }
+    let total = clonkfs_sb_u32(fs, CLONKFS_SB_TOTAL_BLOCKS);
+    if target == 0 || target >= total { return; }
+    if clonkfs_block_write((*fs).dev, target, payload.as_ptr()) == 0 {
+        let _ = blockdev_flush((*fs).dev);
+        let _ = clonkfs_journal_clear(fs);
+        crate::support::serial::serial_puts(b"CLONKFS: replayed journal\n");
+    }
 }
 
 unsafe fn clonkfs_read_u32(p: *const u8, off: usize) -> u32 {
@@ -667,7 +764,7 @@ unsafe fn clonkfs_write_inode_bytes(fs: *mut ClonkfsFs, inode_id: u32, inb: *con
         return -1;
     }
     unsafe { memcpy(scratch.as_mut_ptr().add(block_offset) as *mut c_void, inb as *const c_void, first) };
-    if clonkfs_block_write((*fs).dev, block_index, scratch.as_ptr()) != 0 {
+    if clonkfs_journaled_write_block(fs, block_index, scratch.as_ptr()) != 0 {
         return -1;
     }
     if first < CLONKFS_INODE_BYTES {
@@ -676,7 +773,7 @@ unsafe fn clonkfs_write_inode_bytes(fs: *mut ClonkfsFs, inode_id: u32, inb: *con
             return -1;
         }
         unsafe { memcpy(next.as_mut_ptr() as *mut c_void, (inb as *const u8).add(first) as *const c_void, CLONKFS_INODE_BYTES - first) };
-        if clonkfs_block_write((*fs).dev, block_index + 1, next.as_ptr()) != 0 {
+        if clonkfs_journaled_write_block(fs, block_index + 1, next.as_ptr()) != 0 {
             return -1;
         }
     }
@@ -750,13 +847,25 @@ unsafe fn clonkfs_bitmap_sync(fs: *mut ClonkfsFs) -> i32 {
         return -1;
     }
     if !f.inode_bitmap.is_null() && clonkfs_sb_u32(fs, CLONKFS_SB_INODE_BITMAP_BLOCKS) != 0 {
-        if blockdev_write_sectors(f.dev, clonkfs_sb_u32(fs, CLONKFS_SB_INODE_BITMAP_BLOCK) as u64, clonkfs_sb_u32(fs, CLONKFS_SB_INODE_BITMAP_BLOCKS), f.inode_bitmap) != 0 {
-            return -1;
+        let start = clonkfs_sb_u32(fs, CLONKFS_SB_INODE_BITMAP_BLOCK);
+        let count = clonkfs_sb_u32(fs, CLONKFS_SB_INODE_BITMAP_BLOCKS);
+        let mut i = 0u32;
+        while i < count {
+            if clonkfs_journaled_write_block(fs, start + i, f.inode_bitmap.add((i as usize) * 512)) != 0 {
+                return -1;
+            }
+            i += 1;
         }
     }
     if !f.data_bitmap.is_null() && clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCKS) != 0 {
-        if blockdev_write_sectors(f.dev, clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCK) as u64, clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCKS), f.data_bitmap) != 0 {
-            return -1;
+        let start = clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCK);
+        let count = clonkfs_sb_u32(fs, CLONKFS_SB_DATA_BITMAP_BLOCKS);
+        let mut i = 0u32;
+        while i < count {
+            if clonkfs_journaled_write_block(fs, start + i, f.data_bitmap.add((i as usize) * 512)) != 0 {
+                return -1;
+            }
+            i += 1;
         }
     }
     blockdev_flush(f.dev)

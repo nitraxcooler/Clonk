@@ -52,7 +52,9 @@ def make_image(path, sectors=4096, programs=None):
     inode_bitmap_blocks = max(1, (inode_count + 7) // 8)
     inode_bitmap_blocks = (inode_bitmap_blocks + SECTOR - 1) // SECTOR
     data_bitmap_blocks = max(1, ((sectors + 7) // 8 + SECTOR - 1) // SECTOR)
-    data_region_block = 1 + inode_bitmap_blocks + data_bitmap_blocks + inode_table_blocks
+    journal_block = 1 + inode_bitmap_blocks + data_bitmap_blocks + inode_table_blocks
+    journal_blocks = 2
+    data_region_block = journal_block + journal_blocks
 
     superblock = bytearray(SECTOR)
     superblock[0:8] = b'CLONKFS\0'
@@ -67,12 +69,18 @@ def make_image(path, sectors=4096, programs=None):
     struct.pack_into('<I', superblock, 40, data_bitmap_blocks)
     struct.pack_into('<I', superblock, 44, 1 + inode_bitmap_blocks + data_bitmap_blocks)
     struct.pack_into('<I', superblock, 48, inode_table_blocks)
-    struct.pack_into('<I', superblock, 52, 1 + inode_bitmap_blocks + data_bitmap_blocks + inode_table_blocks)
-    struct.pack_into('<I', superblock, 56, 1)  # CLONKFS_FEATURE_METADATA_CHECKSUM
-    struct.pack_into('<I', superblock, 60, 0)  # checksum (not implemented yet)
+    struct.pack_into('<I', superblock, 52, data_region_block)
+    struct.pack_into('<I', superblock, 56, 3)  # CHECKSUM | JOURNAL
+    struct.pack_into('<I', superblock, 60, 0)  # checksum
+    struct.pack_into('<I', superblock, 64, journal_block)
 
     image = bytearray(sectors * SECTOR)
     image[0:SECTOR] = superblock
+    # empty journal header (2 blocks reserved: header + payload)
+    jh = bytearray(SECTOR)
+    jh[0:4] = b'CLJ1'
+    struct.pack_into('<I', jh, 4, 0)  # EMPTY
+    image[journal_block * SECTOR:(journal_block + 1) * SECTOR] = jh
 
     inode_bitmap = bytearray(inode_bitmap_blocks * SECTOR)
     data_bitmap = bytearray(data_bitmap_blocks * SECTOR)
