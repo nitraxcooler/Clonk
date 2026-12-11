@@ -22,6 +22,7 @@ const ETHERTYPE_IPV4: u16 = 0x0800;
 const ETHERTYPE_ARP: u16 = 0x0806;
 
 const IP_PROTO_ICMP: u8 = 1;
+const IP_PROTO_TCP: u8 = 6;
 const IP_PROTO_UDP: u8 = 17;
 const ICMP_ECHO_REPLY: u8 = 0;
 const ICMP_ECHO_REQUEST: u8 = 8;
@@ -895,6 +896,340 @@ pub unsafe fn netstack_dns(name: *const u8) -> Option<[u8; 4]> {
     }
     serial_puts(b"NETSTACK: DNS timeout\n");
     None
+}
+
+// ---------- TCP / HTTP ----------
+
+const TCP_FIN: u8 = 0x01;
+const TCP_SYN: u8 = 0x02;
+const TCP_RST: u8 = 0x04;
+const TCP_PSH: u8 = 0x08;
+const TCP_ACK: u8 = 0x10;
+const TCP_WINDOW: u16 = 8192;
+const HTTP_MAX_BODY: usize = 4096;
+
+static mut HTTP_BODY: [u8; HTTP_MAX_BODY] = [0; HTTP_MAX_BODY];
+
+fn checksum_pseudo(src: &[u8; 4], dst: &[u8; 4], proto: u8, seg: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    sum += read_be16(src, 0) as u32;
+    sum += read_be16(src, 2) as u32;
+    sum += read_be16(dst, 0) as u32;
+    sum += read_be16(dst, 2) as u32;
+    sum += proto as u32;
+    sum += seg.len() as u32;
+    let mut i = 0usize;
+    while i + 1 < seg.len() {
+        sum += read_be16(seg, i) as u32;
+        i += 2;
+    }
+    if i < seg.len() {
+        sum += (seg[i] as u32) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+unsafe fn send_tcp(
+    dst_mac: &[u8; 6],
+    dst_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+) -> bool {
+    let frame = tx_frame();
+    let ip = ETH_HDR_LEN;
+    let tcp = ip + 20;
+    let options = if flags & TCP_SYN != 0 { 4usize } else { 0usize };
+    let tcp_hdr = 20 + options;
+    let total_len = 20 + tcp_hdr + payload.len();
+    if ETH_HDR_LEN + total_len > FRAME_BUF_LEN {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < ETH_ALEN {
+        frame[i] = dst_mac[i];
+        frame[ETH_ALEN + i] = OUR_MAC[i];
+        i += 1;
+    }
+    write_be16(frame, 12, ETHERTYPE_IPV4);
+
+    frame[ip] = 0x45;
+    frame[ip + 1] = 0;
+    write_be16(frame, ip + 2, total_len as u16);
+    write_be16(frame, ip + 4, 0);
+    write_be16(frame, ip + 6, 0x4000);
+    frame[ip + 8] = 64;
+    frame[ip + 9] = IP_PROTO_TCP;
+    write_be16(frame, ip + 10, 0);
+    frame[ip + 12..ip + 16].copy_from_slice(&OUR_IP);
+    frame[ip + 16..ip + 20].copy_from_slice(&dst_ip);
+    let ip_sum = checksum(&frame[ip..ip + 20]);
+    write_be16(frame, ip + 10, ip_sum);
+
+    write_be16(frame, tcp, src_port);
+    write_be16(frame, tcp + 2, dst_port);
+    write_be32(frame, tcp + 4, seq);
+    write_be32(frame, tcp + 8, ack);
+    frame[tcp + 12] = ((tcp_hdr / 4) << 4) as u8;
+    frame[tcp + 13] = flags;
+    write_be16(frame, tcp + 14, TCP_WINDOW);
+    write_be16(frame, tcp + 16, 0);
+    write_be16(frame, tcp + 18, 0);
+    if options == 4 {
+        frame[tcp + 20] = 2; // MSS
+        frame[tcp + 21] = 4;
+        write_be16(frame, tcp + 22, 1460);
+    }
+    frame[tcp + tcp_hdr..tcp + tcp_hdr + payload.len()].copy_from_slice(payload);
+    let sum = checksum_pseudo(&OUR_IP, &dst_ip, IP_PROTO_TCP, &frame[tcp..tcp + tcp_hdr + payload.len()]);
+    write_be16(frame, tcp + 16, sum);
+
+    net_transmit(frame.as_ptr(), ETH_HDR_LEN + total_len) == 0
+}
+
+struct TcpSeg {
+    src_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload_off: usize,
+    payload_len: usize,
+}
+
+fn parse_tcp(frame: &[u8]) -> Option<TcpSeg> {
+    if frame.len() < ETH_HDR_LEN + 20 || read_be16(frame, 12) != ETHERTYPE_IPV4 {
+        return None;
+    }
+    let ip = ETH_HDR_LEN;
+    let version_ihl = frame[ip];
+    if version_ihl >> 4 != 4 || frame[ip + 9] != IP_PROTO_TCP {
+        return None;
+    }
+    let ihl = ((version_ihl & 0x0F) as usize) * 4;
+    if ihl < 20 {
+        return None;
+    }
+    let total_len = read_be16(frame, ip + 2) as usize;
+    if total_len < ihl + 20 || ip + total_len > frame.len() {
+        return None;
+    }
+    let tcp = ip + ihl;
+    let doff = ((frame[tcp + 12] >> 4) as usize) * 4;
+    if doff < 20 || tcp + doff > ip + total_len {
+        return None;
+    }
+    let mut src_ip = [0u8; 4];
+    src_ip.copy_from_slice(&frame[ip + 12..ip + 16]);
+    Some(TcpSeg {
+        src_ip,
+        src_port: read_be16(frame, tcp),
+        dst_port: read_be16(frame, tcp + 2),
+        seq: read_be32(frame, tcp + 4),
+        ack: read_be32(frame, tcp + 8),
+        flags: frame[tcp + 13],
+        payload_off: tcp + doff,
+        payload_len: ip + total_len - (tcp + doff),
+    })
+}
+
+fn ip_in_subnet(ip: [u8; 4], net: [u8; 4], mask: [u8; 4]) -> bool {
+    let mut i = 0usize;
+    while i < 4 {
+        if (ip[i] ^ net[i]) & mask[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+unsafe fn tcp_next_hop(dst: [u8; 4]) -> Option<[u8; 6]> {
+    if ip_in_subnet(dst, OUR_IP, NETMASK) {
+        arp_resolve(dst)
+    } else {
+        match arp_resolve(GATEWAY_IP) {
+            Some(mac) => Some(mac),
+            None => arp_resolve(dst),
+        }
+    }
+}
+
+unsafe fn tcp_wait_synack(our_port: u16, their_port: u16, isn: u32) -> Option<(u32, [u8; 4])> {
+    let start = time_uptime_ticks();
+    while time_uptime_ticks().wrapping_sub(start) < TICKS_PER_SECOND * 3 {
+        let n = wait_for_frame(TICKS_PER_SECOND / 10);
+        if n <= 0 {
+            continue;
+        }
+        let frame = rx_frame(n as usize);
+        if arp_handle(frame) {
+            continue;
+        }
+        if let Some(seg) = parse_tcp(frame) {
+            if seg.src_port == their_port
+                && seg.dst_port == our_port
+                && seg.flags & (TCP_SYN | TCP_ACK) == (TCP_SYN | TCP_ACK)
+                && seg.ack == isn.wrapping_add(1)
+            {
+                return Some((seg.seq.wrapping_add(1), seg.src_ip));
+            }
+        }
+    }
+    None
+}
+
+/// Minimal HTTP/1.0 GET over a hand-built TCP connection. Stores the response
+/// body in an internal buffer and prints diagnostics to COM1. Returns the
+/// number of body bytes received, or -1 on failure.
+pub unsafe fn netstack_http_get(host: *const u8, path: *const u8) -> i32 {
+    if !STACK_READY || host.is_null() || path.is_null() {
+        return -1;
+    }
+    let host_ip = match netstack_dns(host) {
+        Some(ip) => ip,
+        None => return -1,
+    };
+    let dst_mac = match tcp_next_hop(host_ip) {
+        Some(mac) => mac,
+        None => return -1,
+    };
+    let tcp_id = (time_uptime_ticks() as u32).wrapping_mul(2654435761);
+    let isn = tcp_id ^ 0x9E3779B9;
+    let our_port = 40000u16.wrapping_add((tcp_id & 0x3FF) as u16);
+
+    if !send_tcp(&dst_mac, host_ip, our_port, 80, isn, 0, TCP_SYN, &[]) {
+        return -1;
+    }
+    let (mut peer_seq, peer_ip) = match tcp_wait_synack(our_port, 80, isn) {
+        Some(v) => v,
+        None => {
+            serial_puts(b"NETSTACK: TCP connect timeout\n");
+            return -1;
+        }
+    };
+    let mut our_seq = isn.wrapping_add(1);
+    let _ = send_tcp(&dst_mac, host_ip, our_port, 80, our_seq, peer_seq, TCP_ACK, &[]);
+    serial_puts(b"NETSTACK: TCP connected\n");
+
+    let mut request = [0u8; 256];
+    let mut r = 0usize;
+    for &b in b"GET " {
+        request[r] = b;
+        r += 1;
+    }
+    let mut i = 0usize;
+    while *path.add(i) != 0 && i < 80 {
+        request[r] = *path.add(i);
+        r += 1;
+        i += 1;
+    }
+    for &b in b" HTTP/1.0\r\nHost: " {
+        request[r] = b;
+        r += 1;
+    }
+    i = 0usize;
+    while *host.add(i) != 0 && i < 80 {
+        request[r] = *host.add(i);
+        r += 1;
+        i += 1;
+    }
+    for &b in b"\r\nUser-Agent: clonk/1.0\r\nConnection: close\r\n\r\n" {
+        request[r] = b;
+        r += 1;
+    }
+    if !send_tcp(
+        &dst_mac,
+        host_ip,
+        our_port,
+        80,
+        our_seq,
+        peer_seq,
+        TCP_PSH | TCP_ACK,
+        &request[..r],
+    ) {
+        return -1;
+    }
+    our_seq = our_seq.wrapping_add(r as u32);
+
+    let mut body_len = 0usize;
+    let start = time_uptime_ticks();
+    while time_uptime_ticks().wrapping_sub(start) < TICKS_PER_SECOND * 10 {
+        let n = wait_for_frame(TICKS_PER_SECOND / 10);
+        if n <= 0 {
+            continue;
+        }
+        let frame = rx_frame(n as usize);
+        if arp_handle(frame) {
+            continue;
+        }
+        let seg = match parse_tcp(frame) {
+            Some(s) => s,
+            None => continue,
+        };
+        if seg.src_port != 80 || seg.dst_port != our_port || seg.src_ip != peer_ip {
+            continue;
+        }
+        if seg.seq != peer_seq {
+            if seg.payload_len > 0 {
+                let _ = send_tcp(&dst_mac, host_ip, our_port, 80, our_seq, peer_seq, TCP_ACK, &[]);
+            }
+            continue;
+        }
+        if seg.payload_len > 0 {
+            let mut took = seg.payload_len;
+            if body_len + took > HTTP_MAX_BODY {
+                took = HTTP_MAX_BODY - body_len;
+            }
+            if took > 0 {
+                HTTP_BODY[body_len..body_len + took]
+                    .copy_from_slice(&frame[seg.payload_off..seg.payload_off + took]);
+                body_len += took;
+            }
+            peer_seq = peer_seq.wrapping_add(seg.payload_len as u32);
+            let _ = send_tcp(&dst_mac, host_ip, our_port, 80, our_seq, peer_seq, TCP_ACK, &[]);
+        }
+        if seg.flags & TCP_FIN != 0 {
+            peer_seq = peer_seq.wrapping_add(1);
+            let _ = send_tcp(
+                &dst_mac,
+                host_ip,
+                our_port,
+                80,
+                our_seq,
+                peer_seq,
+                TCP_FIN | TCP_ACK,
+                &[],
+            );
+            break;
+        }
+        if seg.flags & TCP_RST != 0 {
+            break;
+        }
+    }
+
+    serial_puts(b"NETSTACK: HTTP status ");
+    let mut h = 0usize;
+    while h < body_len && HTTP_BODY[h] != b'\r' && HTTP_BODY[h] != b'\n' {
+        serial_putc(HTTP_BODY[h]);
+        h += 1;
+    }
+    serial_putc(b'\n');
+    serial_puts(b"NETSTACK: HTTP bytes=");
+    serial_put_dec(body_len as u64);
+    serial_putc(b'\n');
+    body_len as i32
+}
+
+pub unsafe fn http_body() -> &'static [u8] {
+    core::slice::from_raw_parts(ptr::addr_of!(HTTP_BODY) as *const u8, HTTP_MAX_BODY)
 }
 
 // ---------- public entry points ----------

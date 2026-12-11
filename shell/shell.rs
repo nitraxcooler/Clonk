@@ -16,7 +16,10 @@ use crate::fs::vfs::{vfs_chdir, vfs_close, vfs_create, vfs_mkdir, vfs_open, vfs_
 use crate::mm::heap::{heap_get_stats, heap_init, heap_is_initialized, heap_self_test, kfree, kmalloc, HeapStats};
 use crate::mm::pmm::{pmm_get_free_pages, pmm_get_total_memory, pmm_get_usable_memory, pmm_get_used_pages, pmm_is_initialized, pmm_self_test};
 use crate::mm::vmm::{vm_get_active_pml4, vm_get_mapped_pages, vm_get_page_table_count, vm_is_initialized, vm_self_test};
-use crate::net::{arp_cache_at, arp_cache_len, netstack_config, netstack_dhcp, netstack_dns, netstack_ping};
+use crate::net::{
+    arp_cache_at, arp_cache_len, http_body, netstack_config, netstack_dhcp, netstack_dns,
+    netstack_http_get, netstack_ping,
+};
 use crate::support::kpanic::kernel_panic;
 use crate::support::string::{strcmp, strlen, strncmp};
 
@@ -396,7 +399,7 @@ unsafe fn shell_join_tokens(first: i32, count: i32, out: *mut u8, out_size: usiz
 // ---------- commands ----------
 
 unsafe fn cmd_help() -> i32 {
-    let lines: [&[u8]; 42] = [
+    let lines: [&[u8]; 43] = [
         b"  help     - Display this menu\0",
         b"  clear    - Clear the screen\0",
         b"  version  - Show kernel version\0",
@@ -416,6 +419,7 @@ unsafe fn cmd_help() -> i32 {
         b"  ping IP  - ICMP-ping an IPv4 address (ping 10.0.2.2)\0",
         b"  dhcp     - Renew the DHCP lease\0",
         b"  dns NAME - Resolve an IPv4 address (dns example.com)\0",
+        b"  http H P - Fetch http://H/P (http example.com /)\0",
         b"  pwd      - Print current directory\0",
         b"  cd       - Change directory (cd or cd /dir)\0",
         b"  ls       - List directory (ls or ls /dir)\0",
@@ -744,6 +748,41 @@ unsafe fn cmd_dns(n: i32) -> i32 {
         kp(b"DNS: lookup failed\n\0", SHELL_COL_ERR);
         1
     }
+}
+
+unsafe fn cmd_http(n: i32) -> i32 {
+    if n < 2 {
+        kp(b"Usage: http <host> [path]\n\0", SHELL_COL_ERR);
+        return 1;
+    }
+    let host = tok(1) as *const u8;
+    let path = if n >= 3 { tok(2) } else { b"/\0".as_ptr() as *const c_char };
+    kp(b"HTTP: connecting to \0", SHELL_COL_HEAD);
+    kp_c(tok(1), SHELL_TOK_WHITE);
+    kp(b"...\n\0", SHELL_TOK_WHITE);
+    let rc = netstack_http_get(host, path as *const u8);
+    if rc <= 0 {
+        kp(b"HTTP: request failed\n\0", SHELL_COL_ERR);
+        return 1;
+    }
+    let body = http_body();
+    let mut line = [0u8; 101];
+    let mut len = 0usize;
+    while len < 100 && len < rc as usize {
+        let c = body[len];
+        if c == b'\r' || c == b'\n' {
+            break;
+        }
+        line[len] = c;
+        len += 1;
+    }
+    line[len] = 0;
+    kp(b"HTTP: \0", SHELL_COL_OK);
+    kp_c(line.as_ptr() as *const c_char, SHELL_TOK_WHITE);
+    kp(b"\nHTTP: response bytes=\0", SHELL_TOK_WHITE);
+    shell_print_u64(rc as u64);
+    kp(b"\n\0", SHELL_TOK_WHITE);
+    0
 }
 
 unsafe fn cmd_arp() -> i32 {
@@ -1804,6 +1843,8 @@ unsafe fn shell_dispatch_tokens(n: i32) -> i32 {
         return cmd_dhcp();
     } else if strcmp(cmd, b"dns\0".as_ptr() as *const c_char) == 0 {
         return cmd_dns(n);
+    } else if strcmp(cmd, b"http\0".as_ptr() as *const c_char) == 0 {
+        return cmd_http(n);
     } else if strcmp(cmd, b"pwd\0".as_ptr() as *const c_char) == 0 {
         return cmd_pwd();
     } else if strcmp(cmd, b"cd\0".as_ptr() as *const c_char) == 0 {
