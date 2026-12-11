@@ -399,7 +399,7 @@ unsafe fn shell_join_tokens(first: i32, count: i32, out: *mut u8, out_size: usiz
 // ---------- commands ----------
 
 unsafe fn cmd_help() -> i32 {
-    let lines: [&[u8]; 43] = [
+    let lines: [&[u8]; 45] = [
         b"  help     - Display this menu\0",
         b"  clear    - Clear the screen\0",
         b"  version  - Show kernel version\0",
@@ -420,6 +420,8 @@ unsafe fn cmd_help() -> i32 {
         b"  dhcp     - Renew the DHCP lease\0",
         b"  dns NAME - Resolve an IPv4 address (dns example.com)\0",
         b"  http H P - Fetch http://H/P (http example.com /)\0",
+        b"  poweroff - Shut down the machine (ACPI S5)\0",
+        b"  reboot   - Reboot the machine (ACPI reset)\0",
         b"  pwd      - Print current directory\0",
         b"  cd       - Change directory (cd or cd /dir)\0",
         b"  ls       - List directory (ls or ls /dir)\0",

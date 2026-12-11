@@ -246,7 +246,7 @@ $(ISO_INIT): $(USER_INIT)
 	mkdir -p $(dir $@)
 	cp $< $@
 
-$(ISO): $(ISO_KERNEL) $(ISO_CONFIG) $(ISO_FATIMG) $(ISO_CLONKFS_ROOT) $(ISO_INIT)
+$(ISO): $(ISO_KERNEL) $(ISO_CONFIG) $(ISO_FATIMG) $(ISO_CLONKFS_ROOT) $(ISO_INIT) boot/stage1.asm boot/stage2.asm
 	mkdir -p $(dir $@)
 	cp $(CLONKFS_IMG) $(ISO_BOOT_DIR)/clonkfs.img
 	cp $(CLONKFS_IMG) $(ISO_BOOT_DIR)/clonkfs-root.img
