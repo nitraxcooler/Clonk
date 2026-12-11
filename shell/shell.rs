@@ -1504,6 +1504,10 @@ unsafe fn shell_dispatch_tokens(n: i32) -> i32 {
     } else if strcmp(cmd, b"version\0".as_ptr() as *const c_char) == 0 {
         kp(b"Clonk v0.1.1 (x86_64 Long Mode Bare-Metal)\n\0", SHELL_COL_OK);
         return 0;
+    } else if strcmp(cmd, b"poweroff\0".as_ptr() as *const c_char) == 0 {
+        crate::drivers::acpi::acpi_shutdown();
+    } else if strcmp(cmd, b"reboot\0".as_ptr() as *const c_char) == 0 {
+        crate::drivers::acpi::acpi_reboot();
     } else if strcmp(cmd, b"echo\0".as_ptr() as *const c_char) == 0 {
         let mut i = 1;
         while i < n {

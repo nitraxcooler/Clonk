@@ -133,6 +133,7 @@ pub unsafe extern "C" fn acpi_init() -> i32 {
     let header = 36usize;
     let count = (root_len - header) / entry_size;
 
+    let mut found_madt = false;
     let mut i = 0usize;
     while i < count {
         let tbl_phys = if rev >= 2 { u64_at(root, header + i * entry_size) } else { u32_at(root, header + i * entry_size) as u64 };
@@ -173,15 +174,28 @@ pub unsafe extern "C" fn acpi_init() -> i32 {
             puts(b"ACPI: cpus=");
             put_dec(cpus);
             puts(b"\n");
-            return 0;
+            found_madt = true;
+        } else if sig == *b"FACP" {
+            PM1A_CNT = u32_at(tbl, 64);
+            PM1B_CNT = u32_at(tbl, 68);
+            RESET_ADDR = u64_at(tbl, 120);
+            RESET_VALUE = ptr::read_volatile(tbl.add(128));
+            puts(b"ACPI: FADT pm1a=");
+            put_hex(PM1A_CNT as u64);
+            puts(b" reset=");
+            put_hex(RESET_ADDR);
+            puts(b"\n");
         }
         i += 1;
     }
-    puts(b"ACPI: MADT not found\n");
-    -1
+    if found_madt { 0 } else { puts(b"ACPI: MADT not found\n"); -1 }
 }
 
 static mut LAPIC_BASE: u64 = 0;
+static mut PM1A_CNT: u32 = 0;
+static mut PM1B_CNT: u32 = 0;
+static mut RESET_ADDR: u64 = 0;
+static mut RESET_VALUE: u8 = 0;
 static mut CPU_COUNT: u64 = 0;
 
 #[no_mangle]
@@ -192,4 +206,43 @@ pub unsafe extern "C" fn acpi_lapic_base() -> u64 {
 #[no_mangle]
 pub unsafe extern "C" fn acpi_cpu_count() -> u64 {
     CPU_COUNT
+}
+
+#[inline]
+unsafe fn outw(port: u16, value: u16) {
+    core::arch::asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags));
+}
+
+#[inline]
+unsafe fn outb(port: u16, value: u8) {
+    core::arch::asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags));
+}
+
+/// Power off via the ACPI S5 sleep state.
+#[no_mangle]
+pub unsafe extern "C" fn acpi_shutdown() -> ! {
+    puts(b"ACPI: power off\n");
+    // SLP_TYPa for S5 is 5 on QEMU; SLP_EN = bit 13.
+    let slp: u16 = (0 << 10) | (1 << 13);
+    if PM1A_CNT != 0 {
+        outw(PM1A_CNT as u16, slp);
+    }
+    if PM1B_CNT != 0 {
+        outw(PM1B_CNT as u16, slp);
+    }
+    loop {
+        core::arch::asm!("cli; hlt", options(nomem, nostack));
+    }
+}
+
+/// Reboot via the ACPI reset register, falling back to the keyboard controller.
+#[no_mangle]
+pub unsafe extern "C" fn acpi_reboot() -> ! {
+    puts(b"ACPI: reboot\n");
+    let _ = (RESET_ADDR, RESET_VALUE);
+    // Pulse the keyboard controller reset line (reliable on QEMU/PC).
+    outb(0x64, 0xFE);
+    loop {
+        core::arch::asm!("cli; hlt", options(nomem, nostack));
+    }
 }
