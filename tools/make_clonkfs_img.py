@@ -241,6 +241,7 @@ def make_image(path, sectors=4096, programs=None):
     # kernel's mount-time repair logic (avoids spurious repair counts).
     inode_bitmap = bytearray(inode_bitmap_blocks * SECTOR)
     data_bitmap = bytearray(data_bitmap_blocks * SECTOR)
+    set_bitmap(inode_bitmap, 0)  # inode 0 is reserved
     for ino in range(1, inode_count):
         off = (ino - 1) * INODE_SIZE
         flags = struct.unpack_from('<I', inode_table, off + 8)[0]
