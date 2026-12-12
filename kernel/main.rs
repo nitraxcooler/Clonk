@@ -790,6 +790,7 @@ pub unsafe extern "C" fn _start() -> ! {
     crate::drivers::acpi::acpi_init();
     crate::drivers::apic::apic_init(crate::drivers::acpi::acpi_lapic_base());
     crate::drivers::apic::ioapic_init();
+    crate::arch::smp::smp_start_aps();
     let pci_devices = crate::drivers::pci::pci_scan();
     serial_write_bytes(b"PCI: devices=");
     serial_dec(pci_devices as u64);

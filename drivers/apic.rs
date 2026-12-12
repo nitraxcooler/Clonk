@@ -40,8 +40,25 @@ unsafe fn lapic_write(base: *mut u32, reg: usize, value: u32) {
     ptr::write_volatile(base.add(reg / 4), value);
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn apic_write(reg: u32, value: u32) {
+    if !LAPIC_BASE_VIRT.is_null() { lapic_write(LAPIC_BASE_VIRT, reg as usize, value); }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apic_read(reg: u32) -> u32 {
+    if LAPIC_BASE_VIRT.is_null() { 0 } else { lapic_read(LAPIC_BASE_VIRT, reg as usize) }
+}
+
 static mut IOAPIC_BASE: u64 = 0;
 static mut LAPIC_ID: u32 = 0;
+static mut LAPIC_BASE_VIRT: *mut u32 = core::ptr::null_mut();
+
+#[no_mangle]
+pub unsafe extern "C" fn apic_lapic_id() -> u32 { LAPIC_ID }
+
+#[no_mangle]
+pub unsafe extern "C" fn apic_lapic_base_virt() -> *mut u32 { LAPIC_BASE_VIRT }
 
 /// Bring up the local APIC. `lapic_phys` is the MMIO base from the MADT.
 #[no_mangle]
@@ -59,6 +76,7 @@ pub unsafe extern "C" fn apic_init(lapic_phys: u64) -> i32 {
         }
     }
     let base = (virt + (lapic_phys & 0xFFF)) as *mut u32;
+    LAPIC_BASE_VIRT = base;
 
     let id = lapic_read(base, 0x20) >> 24;
     let version = lapic_read(base, 0x30) & 0xFF;
@@ -120,11 +138,6 @@ pub unsafe extern "C" fn ioapic_init() -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn apic_ioapic_base() -> u64 {
     IOAPIC_BASE
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn apic_lapic_id() -> u32 {
-    LAPIC_ID
 }
 
 /// Record the IOAPIC base address found in the MADT.

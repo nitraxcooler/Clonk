@@ -158,7 +158,9 @@ pub unsafe extern "C" fn acpi_init() -> i32 {
                 if etype == 0 {
                     // Processor Local APIC: flags bit0 = enabled.
                     let flags = u32_at(tbl, off + 4);
+                    let apic_id = ptr::read_volatile(tbl.add(off + 3)) as u32;
                     if flags & 1 != 0 {
+                        if (cpus as usize) < 16 { CPU_IDS[cpus as usize] = apic_id; }
                         cpus += 1;
                     }
                 } else if etype == 1 {
@@ -197,6 +199,13 @@ static mut PM1B_CNT: u32 = 0;
 static mut RESET_ADDR: u64 = 0;
 static mut RESET_VALUE: u8 = 0;
 static mut CPU_COUNT: u64 = 0;
+static mut CPU_IDS: [u32; 16] = [0; 16];
+
+#[no_mangle]
+pub unsafe extern "C" fn acpi_cpu_id(index: u64) -> u32 {
+    if index >= CPU_COUNT || index >= 16 { return 0xFFFF_FFFF; }
+    CPU_IDS[index as usize]
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn acpi_lapic_base() -> u64 {
