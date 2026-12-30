@@ -271,7 +271,7 @@ unsafe fn f32_set_fat_entry(fs: *mut Fat32Fs, cluster: u32, value: u32) -> i32 {
             return -1;
         }
         let orig = f32_le32(scratch.as_ptr(), off);
-        let new_val = (orig & 0xF0_0000) | (value & 0x0F_FFFF);
+        let new_val = (orig & 0xF000_0000) | (value & 0x0FFF_FFFF);
         f32_put_le32(scratch.as_mut_ptr() as *mut u8, off, new_val);
         if blockdev_write_sectors(f.dev, fat_sec as u64, 1, scratch.as_mut_ptr() as *mut u8) != 0 {
             return -1;
@@ -460,7 +460,11 @@ unsafe fn f32_read_dir_entry(fs: *mut Fat32Fs, dir_cluster: u32, entry_off: u32,
     if f32_read_cluster(fs, cl, cbuf.as_mut_ptr() as *mut u8) != 0 {
         return -1;
     }
-    unsafe { memcpy(out as *mut c_void, cbuf.as_ptr() as *const c_void, 32) };
+    let cl_off = (entry_off % f.cluster_bytes) as usize;
+    if cl_off + 32 > cbuf.len() {
+        return -1;
+    }
+    unsafe { memcpy(out as *mut c_void, cbuf.as_ptr().add(cl_off) as *const c_void, 32) };
     0
 }
 
@@ -484,7 +488,11 @@ unsafe fn f32_write_dir_entry(fs: *mut Fat32Fs, dir_cluster: u32, entry_off: u32
     if f32_read_cluster(fs, cl, cbuf.as_mut_ptr() as *mut u8) != 0 {
         return -1;
     }
-    unsafe { memcpy(cbuf.as_mut_ptr() as *mut c_void, entry as *const c_void, 32) };
+    let cl_off = (entry_off % f.cluster_bytes) as usize;
+    if cl_off + 32 > cbuf.len() {
+        return -1;
+    }
+    unsafe { memcpy(cbuf.as_mut_ptr().add(cl_off) as *mut c_void, entry as *const c_void, 32) };
     if f32_write_cluster(fs, cl, cbuf.as_mut_ptr() as *mut u8) != 0 {
         return -1;
     }
@@ -575,12 +583,12 @@ unsafe fn f32_resolve_parent(fs: *mut Fat32Fs, path: *const c_char, parent_clust
     let dir_end = last_slash.unwrap_or(p);
     let fn_start = last_slash.map(|s| s + 1).unwrap_or(p);
     let mut fn_len = 0usize;
-    while fn_start + fn_len < end && fn_start + fn_len < filename_cap - 1 && pathbuf[fn_start + fn_len] != 0 {
+    while fn_start + fn_len < end && fn_len + 1 < filename_cap && pathbuf[fn_start + fn_len] != 0 {
         *filename.add(fn_len) = pathbuf[fn_start + fn_len];
         fn_len += 1;
     }
     *filename.add(fn_len) = 0;
-    if fn_start + fn_len >= end || fn_len == 0 || f32_short_name_valid(filename as *const c_char) != 1 {
+    if fn_start + fn_len < end || fn_len == 0 || f32_short_name_valid(filename as *const c_char) != 1 {
         return VFS_ERR_INVALID;
     }
 
@@ -1256,16 +1264,13 @@ unsafe extern "C" fn f32_vfs_mkdir(m: *mut VfsMount, path: *const c_char) -> i32
         return VFS_ERR_NO_MEMORY;
     }
     unsafe { memset(dbuf as *mut c_void, 0, fs.cluster_bytes as usize) };
-    unsafe { memset(dbuf as *mut c_void, b' ' as c_int, 11) };
     let dref = dbuf as *mut u8;
-    *dref = b'a';
-    *dref.add(1) = b's';
-    *dref.add(2) = b'_';
-    *dref.add(3) = b'I';
-    *dref.add(4) = b'D';
+    unsafe { memset(dref as *mut c_void, b' ' as c_int, 11) };
+    *dref = b'.';
     *dref.add(0x0B) = ATTR_DIR;
     f32_set_entry_cluster(dref, new_cl);
     let dref2 = dbuf.add(32);
+    unsafe { memset(dref2 as *mut c_void, b' ' as c_int, 11) };
     *dref2 = b'.';
     *dref2.add(1) = b'.';
     *dref2.add(0x0B) = ATTR_DIR;

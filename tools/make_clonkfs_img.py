@@ -100,24 +100,8 @@ def make_image(path, sectors=4096, programs=None):
     # Data-bitmap bit 0 maps to data_region_block, so metadata blocks are
     # outside the bitmap and must not be reserved here.
 
-    # Root inode
+    # Root directory entries: . .. files + directories + bundled test programs.
     root_inode_id = 1
-    root_block = alloc_data_block()
-    root_inode = build_inode(root_inode_id, 0, 2, 0, root_block, flags=3)
-    inode_table[(root_inode_id - 1) * INODE_SIZE:(root_inode_id * INODE_SIZE)] = root_inode
-    set_bitmap(inode_bitmap, root_inode_id)
-
-    def add_dir_entry(block, name, inode_id, kind):
-        entries = []
-        for i in range(0, SECTOR - DIR_ENTRY_SIZE + 1, DIR_ENTRY_SIZE):
-            raw = image[block * SECTOR + i:block * SECTOR + i + DIR_ENTRY_SIZE]
-            if raw[:1] == b'\x00':
-                entry = pack_dir_entry(name, inode_id, kind)
-                image[block * SECTOR + i:block * SECTOR + i + DIR_ENTRY_SIZE] = entry
-                return True
-        return False
-
-    # Root directory entries: . .. files + directories (8 max)
     root_entries = [
         ('.', root_inode_id, 2),
         ('..', root_inode_id, 2),
@@ -126,11 +110,32 @@ def make_image(path, sectors=4096, programs=None):
         ('EXIT.ELF', 4, 1),
         ('PROGRAMS', 5, 2),
         ('TESTS', 6, 2),
+        ('SCHED-A.ELF', 8, 1),
+        ('SCHED-B.ELF', 9, 1),
+        ('FAULT.ELF', 10, 1),
+        ('BAD.ELF', 11, 1),
+        ('EMPTY.ELF', 12, 1),
+        ('TOOBIG.ELF', 13, 1),
     ]
-    for name, inode_id, kind in root_entries:
-        add_dir_entry(root_block, name, inode_id, kind)
-    struct.pack_into('<Q', root_inode, 16, len(root_entries) * DIR_ENTRY_SIZE)
-    inode_table[(root_inode_id - 1) * INODE_SIZE:root_inode_id * INODE_SIZE] = root_inode
+    # Each directory block holds 12 entries of 40 bytes, with 32 padding
+    # bytes at the end. Entries must not spill across a block boundary.
+    entries_per_block = SECTOR // DIR_ENTRY_SIZE
+    root_blocks_count = (len(root_entries) + entries_per_block - 1) // entries_per_block
+    root_blocks = [alloc_data_block() for _ in range(root_blocks_count)]
+    root_block = root_blocks[0]
+    root_size = ((root_blocks_count - 1) * SECTOR +
+                 (len(root_entries) - (root_blocks_count - 1) * entries_per_block) * DIR_ENTRY_SIZE)
+    root_inode = build_inode(root_inode_id, 0, 2, root_size, root_block, flags=3)
+    for index, block in enumerate(root_blocks[1:], start=1):
+        struct.pack_into('<I', root_inode, 24 + index * 4, block)
+    inode_table[(root_inode_id - 1) * INODE_SIZE:(root_inode_id * INODE_SIZE)] = root_inode
+    set_bitmap(inode_bitmap, root_inode_id)
+    for index, block in enumerate(root_blocks):
+        chunk = bytearray(SECTOR)
+        for slot, (name, inode_id, kind) in enumerate(
+                root_entries[index * entries_per_block:(index + 1) * entries_per_block]):
+            chunk[slot * DIR_ENTRY_SIZE:(slot + 1) * DIR_ENTRY_SIZE] = pack_dir_entry(name, inode_id, kind)
+        image[block * SECTOR:(block + 1) * SECTOR] = chunk
 
     # Inode entries for files and folders
     welcome_inode = build_inode(2, root_inode_id, 1, len(b'Welcome to ClonkFS!\n'), 0)
@@ -199,11 +204,11 @@ def make_image(path, sectors=4096, programs=None):
     image[tests_block * SECTOR:(tests_block + 1) * SECTOR] = tests_data
 
     # Additional entry for CHECK.TXT inode
-    check_inode = build_inode(7, 6, 1, 17, 0)
+    check_data = b'ClonkFS ok\n'
+    check_inode = build_inode(7, 6, 1, len(check_data), 0)
     inode_table[(7 - 1) * INODE_SIZE:7 * INODE_SIZE] = check_inode
     set_bitmap(inode_bitmap, 7)
-    check_block = alloc_data_block();
-    check_data = b'ClonkFS ok\n'
+    check_block = alloc_data_block()
     image[check_block * SECTOR:check_block * SECTOR + len(check_data)] = check_data
     check_inode = bytearray(check_inode)
     struct.pack_into('<I', check_inode, 24, check_block)
@@ -213,6 +218,10 @@ def make_image(path, sectors=4096, programs=None):
     def embed_program(inode_id, data):
         nblocks = (len(data) + SECTOR - 1) // SECTOR
         inode = bytearray(inode_table[(inode_id - 1) * INODE_SIZE:inode_id * INODE_SIZE])
+        struct.pack_into('<I', inode, 0, inode_id)
+        struct.pack_into('<I', inode, 4, root_inode_id)
+        struct.pack_into('<I', inode, 8, 1)
+        struct.pack_into('<I', inode, 12, 1)
         blocks = []
         for i in range(nblocks):
             b = alloc_data_block()
@@ -236,6 +245,17 @@ def make_image(path, sectors=4096, programs=None):
             embed_program(3, programs['HELLO.ELF'])
         if 'EXIT.ELF' in programs:
             embed_program(4, programs['EXIT.ELF'])
+        for name, inode_id in (('SCHED-A.ELF', 8), ('SCHED-B.ELF', 9),
+                               ('FAULT.ELF', 10), ('BAD.ELF', 11)):
+            if name in programs:
+                embed_program(inode_id, programs[name])
+    # EMPTY.ELF and TOOBIG.ELF exercise spawn validation; TOOBIG records an
+    # oversized inode without allocating data blocks because spawn rejects it
+    # by size before reading.
+    empty_inode = build_inode(12, root_inode_id, 1, 0, 0)
+    toobig_inode = build_inode(13, root_inode_id, 1, 1024 * 1024 + 1, 0)
+    inode_table[11 * INODE_SIZE:12 * INODE_SIZE] = empty_inode
+    inode_table[12 * INODE_SIZE:13 * INODE_SIZE] = toobig_inode
 
     # Recompute bitmaps from inode table so the generated image matches the
     # kernel's mount-time repair logic (avoids spurious repair counts).
@@ -272,15 +292,6 @@ def make_image(path, sectors=4096, programs=None):
     struct.pack_into('<I', inode_table, len(inode_table) - 4, table_crc)
     image[inode_table_offset:inode_table_offset + inode_table_blocks * SECTOR] = inode_table
 
-    # Root directory data must be exactly one block.
-    root_dir = bytearray(SECTOR)
-    for i in range(0, 8 * DIR_ENTRY_SIZE, DIR_ENTRY_SIZE):
-        entry = image[root_block * SECTOR + i:root_block * SECTOR + i + DIR_ENTRY_SIZE]
-        if entry[:1] == b'\x00':
-            break
-        root_dir[i:i + DIR_ENTRY_SIZE] = entry
-    image[root_block * SECTOR:(root_block + 1) * SECTOR] = root_dir
-
     # Superblock checksum, computed over the 512-byte block with the checksum
     # field zeroed. The metadata-checksum feature flag is already set above.
     struct.pack_into('<I', superblock, 60, 0)
@@ -300,12 +311,20 @@ if __name__ == '__main__':
     parser.add_argument('--sectors', type=int, default=4096)
     parser.add_argument('--hello-elf', default=None)
     parser.add_argument('--exit-elf', default=None)
+    parser.add_argument('--sched-a-elf', default=None)
+    parser.add_argument('--sched-b-elf', default=None)
+    parser.add_argument('--fault-elf', default=None)
+    parser.add_argument('--bad-elf', default=None)
     args = parser.parse_args()
     programs = {}
-    if args.hello_elf:
-        with open(args.hello_elf, 'rb') as fp:
-            programs['HELLO.ELF'] = fp.read()
-    if args.exit_elf:
-        with open(args.exit_elf, 'rb') as fp:
-            programs['EXIT.ELF'] = fp.read()
+    for option, name in (
+            (args.hello_elf, 'HELLO.ELF'),
+            (args.exit_elf, 'EXIT.ELF'),
+            (args.sched_a_elf, 'SCHED-A.ELF'),
+            (args.sched_b_elf, 'SCHED-B.ELF'),
+            (args.fault_elf, 'FAULT.ELF'),
+            (args.bad_elf, 'BAD.ELF')):
+        if option:
+            with open(option, 'rb') as fp:
+                programs[name] = fp.read()
     make_image(args.output, args.sectors, programs)

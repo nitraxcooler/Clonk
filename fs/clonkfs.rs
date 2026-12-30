@@ -1032,7 +1032,6 @@ unsafe fn clonkfs_dir_read_entry(fs: *mut ClonkfsFs, inode_id: u32, idx: i32, ou
     if size == 0 {
         return 1;
     }
-    let mut offset: u64 = 0;
     let mut seen: i32 = 0;
     let mut block_idx: u32 = 0;
     while block_idx < CLONKFS_DIR_SLOTS {
@@ -1046,6 +1045,10 @@ unsafe fn clonkfs_dir_read_entry(fs: *mut ClonkfsFs, inode_id: u32, idx: i32, ou
         }
         let mut entry_off: u32 = 0;
         while entry_off + 40u32 <= 512u32 {
+            let slot_end: u64 = (block_idx as u64) * 512 + (entry_off as u64 + 40);
+            if slot_end > size {
+                return 1;
+            }
             let e = buf.as_ptr().add(entry_off as usize) as *const u8;
             let valid: u8 = clonkfs_dir_valid(e);
             if valid != 0 {
@@ -1056,10 +1059,6 @@ unsafe fn clonkfs_dir_read_entry(fs: *mut ClonkfsFs, inode_id: u32, idx: i32, ou
                     return 0;
                 }
                 seen += 1;
-                offset += 40;
-                if offset >= size {
-                    return 1;
-                }
             }
             entry_off += 40;
         }
@@ -1147,19 +1146,19 @@ unsafe fn clonkfs_dir_find_entry(fs: *mut ClonkfsFs, inode_id: u32, name: *const
     if clonkfs_inode_u32(inode_buf, CLONKFS_INODE_TYPE) != CLONKFS_TYPE_DIR {
         return -1;
     }
-    let size: u64 = clonkfs_inode_u64(inode_buf, CLONKFS_INODE_SIZE);
-    let count: u32 = (size / 40) as u32;
     let mut i: u32 = 0;
-    while i < count {
+    let max_entries: u32 = CLONKFS_DIR_SLOTS * CLONKFS_DIR_SLOTS;
+    while i < max_entries {
         let mut entry_buf: [u8; 40] = [0u8; 40];
         let rc: i32 = clonkfs_dir_read_entry(fs, inode_id, i as i32, entry_buf.as_mut_ptr() as *mut u8);
-        if rc == 0 {
-            if clonkfs_dir_name_eq(entry_buf.as_ptr() as *const u8, name) == 0 {
-                if !out.is_null() {
-                    unsafe { memcpy(out as *mut c_void, entry_buf.as_ptr() as *const c_void, 40) };
-                }
-                return 0;
+        if rc != 0 {
+            break;
+        }
+        if clonkfs_dir_name_eq(entry_buf.as_ptr() as *const u8, name) == 0 {
+            if !out.is_null() {
+                unsafe { memcpy(out as *mut c_void, entry_buf.as_ptr() as *const c_void, 40) };
             }
+            return 0;
         }
         i += 1;
     }
@@ -1198,22 +1197,39 @@ unsafe fn clonkfs_dir_remove_entry(fs: *mut ClonkfsFs, inode_id: u32, name: *con
                 }
                 let candidate: u64 = (block_index as u64) * 512 + ((i + 1) as u64) * 40;
                 if candidate >= size {
-                    let mut ns: u64 = candidate;
-                    while ns >= 40 {
-                        let off = (ns - 40) as usize;
-                        if off < (block_index as usize) * 512 {
+                    let mut ns: u64 = 0;
+                    let mut scan_block: u32 = 0;
+                    let mut done = false;
+                    while scan_block < CLONKFS_DIRECT_BLOCKS as u32 && !done {
+                        let scan_data = clonkfs_inode_u32(inode_buf, CLONKFS_INODE_DIRECT_0 + (scan_block as usize * 4));
+                        if scan_data == CLONKFS_DATA_BLOCK_NOT_USED {
                             break;
                         }
-                        let e2 = buf.as_ptr().add(off - (block_index as usize) * 512);
-                        if clonkfs_dir_valid(e2) != 0 {
-                            break;
+                        let mut scan = [0u8; 512];
+                        if clonkfs_read_block_data(fs, scan_data, scan.as_mut_ptr() as *mut u8) != 0 {
+                            return -1;
                         }
-                        ns -= 40;
+                        let mut slot = 0u32;
+                        while slot < CLONKFS_DIR_SLOTS {
+                            let slot_end: u64 = (scan_block as u64) * 512 + ((slot + 1) as u64) * 40;
+                            if slot_end > size {
+                                done = true;
+                                break;
+                            }
+                            let e2 = scan.as_ptr().add((slot * 40) as usize) as *const u8;
+                            if clonkfs_dir_valid(e2) != 0 {
+                                ns = slot_end;
+                            }
+                            slot += 1;
+                        }
+                        scan_block += 1;
                     }
-                    size = ns;
-                    clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, size);
-                    if clonkfs_write_inode_bytes(fs, inode_id, inode.as_mut_ptr() as *const u8) != 0 {
-                        return -1;
+                    if ns != size {
+                        size = ns;
+                        clonkfs_inode_set_u64(inode_buf, CLONKFS_INODE_SIZE, size);
+                        if clonkfs_write_inode_bytes(fs, inode_id, inode.as_mut_ptr() as *const u8) != 0 {
+                            return -1;
+                        }
                     }
                 }
                 return 0;

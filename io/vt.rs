@@ -188,6 +188,11 @@ unsafe fn scroll(tty: u32) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn vt_framebuffer() -> *mut LimineFramebuffer {
+    VT_FRAMEBUFFER
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn vt_init(framebuffer: *mut LimineFramebuffer) {
     VT_FRAMEBUFFER = framebuffer;
     VT_COLUMNS = 1;

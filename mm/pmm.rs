@@ -11,6 +11,16 @@ use crate::kpanic::kernel_panic;
 
 const PAGE_SIZE: u64 = 4096;
 const MEMMAP_USABLE: u64 = 0;
+const CLONK_BOOT_INFO_MAGIC: u32 = 0x434C_4E4B;
+const CLONK_BOOT_INFO_PHYS: u64 = 0x6000;
+
+#[repr(C)]
+struct ClonkBootInfo {
+    magic: u32,
+    boot_mode: u32,
+    clonkfs_addr: u64,
+    clonkfs_size: u64,
+}
 
 #[repr(C)]
 struct MemmapEntry {
@@ -324,8 +334,18 @@ pub unsafe extern "C" fn pmm_init() {
     pmm_mark_region_used(0, PAGE_SIZE);
     pmm_mark_region_used(kernel_start_phys, kernel_length);
     pmm_mark_region_used(bitmap_base, bitmap_size_bytes);
-    // Reserve the kernel stack (64KB at phys 0x290000, used by bootloader).
-    pmm_mark_region_used(0x29_0000, 0x1_0000);
+    // Reserve the boot stack gap and the ClonkFS RAM disk reported by stage2.
+    let mut reserved_end = kernel_start_phys + kernel_length;
+    let boot_info = (0xFFFF_8000_0000_0000u64 + CLONK_BOOT_INFO_PHYS) as *const ClonkBootInfo;
+    if (*boot_info).magic == CLONK_BOOT_INFO_MAGIC && (*boot_info).clonkfs_size > 0 {
+        let clonkfs_end = (*boot_info).clonkfs_addr + (*boot_info).clonkfs_size;
+        if clonkfs_end > reserved_end {
+            reserved_end = clonkfs_end;
+        }
+    }
+    if reserved_end > kernel_start_phys {
+        pmm_mark_region_used(kernel_start_phys, reserved_end - kernel_start_phys);
+    }
 
     let mut index = 0u64;
     while index < PMM_TOTAL_PAGES {

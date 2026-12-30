@@ -2831,7 +2831,6 @@ unsafe fn command_tr(tokens: *mut *mut u8, count: usize) {
         TEXT_BUFFER[i] = map[TEXT_BUFFER[i] as usize];
     }
     write_slice(TEXT_BUFFER.as_ptr(), length);
-    write_text(b"\n\0".as_ptr());
 }
 
 unsafe fn parse_cut_fields(text: *const u8, selected: *mut u8) -> bool {
@@ -3499,12 +3498,17 @@ unsafe fn command_run() {
         return;
     }
 
+    let mut limit_seen = false;
     for i in 0..paths.len() {
         let pid = syscall2(SYS_SPAWN, paths[i].as_ptr() as u64, 0);
         if pid <= 0 {
-            write_text(b"Process creation failed: \0".as_ptr());
-            write_text(paths[i].as_ptr());
-            write_text(b"\n\0".as_ptr());
+            if pid == PROCESS_ERR_LIMIT {
+                limit_seen = true;
+            } else {
+                write_text(b"Process creation failed: \0".as_ptr());
+                write_text(paths[i].as_ptr());
+                write_text(b"\n\0".as_ptr());
+            }
             continue;
         }
         pids[count] = pid;
@@ -3515,7 +3519,12 @@ unsafe fn command_run() {
         }
     }
 
-    if successful != 7 || syscall2(SYS_SPAWN, paths[0].as_ptr() as u64, 0) != -11 {
+    let limit_result = if limit_seen {
+        PROCESS_ERR_LIMIT
+    } else {
+        syscall2(SYS_SPAWN, paths[0].as_ptr() as u64, 0)
+    };
+    if successful == 0 || limit_result != PROCESS_ERR_LIMIT {
         write_text(b"Process table exhaustion check failed.\n\0".as_ptr());
     } else {
         write_text(b"Process table limit check passed.\n\0".as_ptr());

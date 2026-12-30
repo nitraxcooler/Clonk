@@ -158,10 +158,10 @@ unsafe fn ahci_serial_hex32(v: u32) {
 }
 
 unsafe fn ahci_read32(base: *mut u32, offset: u32) -> u32 {
-    ptr::read_volatile(base.add(offset as usize))
+    ptr::read_volatile((base as *mut u8).add(offset as usize) as *const u32)
 }
 unsafe fn ahci_write32(base: *mut u32, offset: u32, value: u32) {
-    ptr::write_volatile(base.add(offset as usize), value);
+    ptr::write_volatile((base as *mut u8).add(offset as usize) as *mut u32, value);
 }
 unsafe fn ahci_port_base(hba: *mut u32, port: u32) -> *mut u32 {
     hba.add(((AHCI_HBA_PORTS + port * AHCI_PORT_STRIDE) / 4) as usize)

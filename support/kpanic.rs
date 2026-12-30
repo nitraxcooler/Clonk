@@ -139,24 +139,41 @@ unsafe fn fb() -> *mut LimineFramebuffer {
     PANIC_FB
 }
 
-unsafe fn draw_char(c: u8, x: u32, y: u32, fg: u32, bg: u32) {
+unsafe fn put_pixel(x: u32, y: u32, color: u32) {
+    let f = fb();
+    if f.is_null() || x >= (*f).width as u32 || y >= (*f).height as u32 {
+        return;
+    }
+    let base = (*f).address as *mut u8;
+    let bytespp = (((*f).bpp as u32) + 7) / 8;
+    let offset = (y as u64) * (*f).pitch + (x as u64) * bytespp as u64;
+    match bytespp {
+        4 => ptr::write_volatile(base.add(offset as usize) as *mut u32, color),
+        3 => {
+            ptr::write_volatile(base.add(offset as usize), (color & 0xFF) as u8);
+            ptr::write_volatile(base.add(offset as usize + 1), ((color >> 8) & 0xFF) as u8);
+            ptr::write_volatile(base.add(offset as usize + 2), ((color >> 16) & 0xFF) as u8);
+        }
+        2 => {
+            let v = (((color >> 3) & 0x1F) | (((color >> 10) & 0x3F) << 5)
+                | (((color >> 19) & 0x1F) << 11)) as u16;
+            ptr::write_volatile(base.add(offset as usize) as *mut u16, v);
+        }
+        _ => {}
+    }
+}
+
+unsafe fn draw_char(c: u8, x: u32, y: u32, fg: u32, _bg: u32) {
     if c > 127 {
         return;
     }
-    let f = fb();
-    if f.is_null() {
-        return;
-    }
-    let fb_ptr = (*f).address as *mut u32;
-    let pitch_pixels = ((*f).pitch / 4) as u32;
-
     let mut row = 0u32;
     while row < 16 {
         let glyph_row = font8x16[c as usize][row as usize];
         let mut col = 0u32;
         while col < 8 {
-            let color = if (glyph_row & (1u8 << (7 - col))) != 0 { fg } else { bg };
-            ptr::write_volatile(fb_ptr.add(((y + row) * pitch_pixels + (x + col)) as usize), color);
+            let color = if (glyph_row & (1u8 << (7 - col))) != 0 { fg } else { RED_BG };
+            put_pixel(x + col, y + row, color);
             col += 1;
         }
         row += 1;
@@ -216,12 +233,16 @@ unsafe fn fill_screen(color: u32) {
     if f.is_null() {
         return;
     }
-    let fb_ptr = (*f).address as *mut u32;
-    let pixels = ((*f).pitch / 4) * (*f).height;
-    let mut i = 0u64;
-    while i < pixels {
-        ptr::write_volatile(fb_ptr.add(i as usize), color);
-        i += 1;
+    let width = (*f).width as u32;
+    let height = (*f).height as u32;
+    let mut y = 0u32;
+    while y < height {
+        let mut x = 0u32;
+        while x < width {
+            put_pixel(x, y, color);
+            x += 1;
+        }
+        y += 1;
     }
 }
 
@@ -369,7 +390,12 @@ unsafe fn acquire_framebuffer() -> bool {
     let req = &framebuffer_request;
     let resp = req.response;
     if resp.is_null() || (*resp).framebuffer_count < 1 || (*resp).framebuffers.is_null() {
-        return false;
+        let fb_ptr = crate::io::vt::vt_framebuffer();
+        if fb_ptr.is_null() || (*fb_ptr).address.is_null() {
+            return false;
+        }
+        PANIC_FB = fb_ptr;
+        return true;
     }
     let fb_ptr = *(*resp).framebuffers;
     if fb_ptr.is_null() {

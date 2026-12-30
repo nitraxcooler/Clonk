@@ -820,8 +820,9 @@ pub unsafe extern "C" fn _start() -> ! {
 
     serial_write_bytes(b"BOOT: initializing heap\n");
     heap_init();
-    let ahci_clonkfs = boot_requests_ahci_clonkfs_root();
-    let ahci_root = boot_requests_ahci_root() || ahci_clonkfs;
+    let boot_mode = boot_get_mode();
+    let ahci_clonkfs = boot_requests_ahci_clonkfs_root() || boot_mode == 3;
+    let ahci_root = boot_requests_ahci_root() || ahci_clonkfs || boot_mode == 2;
     serial_write_bytes(b"BOOT: initializing storage\n");
     let storage_ready = initialize_storage(ahci_root, ahci_clonkfs);
     if ahci_root && !storage_ready {
