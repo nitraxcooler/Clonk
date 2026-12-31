@@ -840,7 +840,8 @@ pub unsafe extern "C" fn vm_self_test() {
         kernel_panic(b"PAGING_SELF_TEST_UNALIGNED\0".as_ptr() as *const c_char);
     }
 
-    let virtual_address = 0xFFFF_FFFF_C000_0000u64;
+    // Use an unused supervisor address clear of the kernel mapping and heap.
+    let virtual_address = 0x0000_4000_0000_0000u64;
     if vm_is_mapped(virtual_address) {
         kernel_panic(b"PAGING_SELF_TEST_VA_IN_USE\0".as_ptr() as *const c_char);
     }

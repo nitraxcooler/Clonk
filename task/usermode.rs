@@ -686,8 +686,34 @@ pub unsafe extern "C" fn syscall_dispatch(saved_registers: *const u64) -> i64 {
     }
 
     if number == CLONK_SYS_PANIC {
-        let reason = arg1 as *const c_char;
-        let reason = if reason.is_null() { b"Kernel Panic\0".as_ptr() as *const c_char } else { reason };
+        let default_reason = b"Kernel Panic\0".as_ptr() as *const c_char;
+        let mut reason_buf = [0u8; 256];
+        let mut reason = default_reason;
+        if arg1 != 0 && vm_user_range_valid(address_space, arg1, 1) {
+            let mut i = 0usize;
+            let mut copied = true;
+            while i + 1 < reason_buf.len() {
+                let mut byte: u8 = 0;
+                if !crate::usercopy::user_copy_from(
+                    address_space,
+                    (&mut byte as *mut u8).cast(),
+                    arg1 + i as u64,
+                    1,
+                ) {
+                    copied = false;
+                    break;
+                }
+                if byte == 0 {
+                    break;
+                }
+                reason_buf[i] = byte;
+                i += 1;
+            }
+            if copied && i > 0 {
+                reason_buf[i] = 0;
+                reason = reason_buf.as_ptr() as *const c_char;
+            }
+        }
         kernel_panic(reason);
         return -1;
     }

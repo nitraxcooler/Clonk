@@ -4600,7 +4600,9 @@ unsafe fn run_stage(mut line: *mut u8) {
         COMMAND_STATUS = 1;
     } else if cmd_eq(b"test\0") || cmd_eq(b"[\0") {
         count = 0;
-        if !collect_tokens(arguments, tokens, MAX_COMMAND_TOKENS, &mut count) {
+        let mut expanded_args = [0u8; INPUT_BUFFER_SIZE];
+        shvar_substitute(arguments, expanded_args.as_mut_ptr(), expanded_args.len());
+        if !collect_tokens(expanded_args.as_mut_ptr(), tokens, MAX_COMMAND_TOKENS, &mut count) {
             write_text(b"test: too many arguments\n\0".as_ptr());
             COMMAND_STATUS = 1;
         } else {

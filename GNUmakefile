@@ -277,13 +277,13 @@ $(CLONKFS_AHCI_ISO): $(KERNEL) $(CLONKFS_IMG) boot/stage1.asm boot/stage2.asm
 	$(call BUILD_BOOT_ISO,clonkfs_ahci,3,$@)
 
 run-ahci: $(AHCI_ISO) $(AHCI_TEST_IMG)
-	qemu-system-x86_64 -M q35 -cdrom $(AHCI_ISO) \
+	qemu-system-x86_64 -M q35 -boot order=d -cdrom $(AHCI_ISO) \
 	    -drive id=ahci0,file=$(AHCI_TEST_IMG),format=raw,if=none \
 	    -device ide-hd,drive=ahci0,bus=ide.0 \
 	    -display $(QEMU_DISPLAY) -serial $(QEMU_SERIAL) -monitor $(QEMU_MONITOR) -no-reboot
 
 run-clonkfs-ahci: $(CLONKFS_AHCI_ISO) $(CLONKFS_IMG)
-	qemu-system-x86_64 -M q35 -cdrom $(CLONKFS_AHCI_ISO) \
+	qemu-system-x86_64 -M q35 -boot order=d -cdrom $(CLONKFS_AHCI_ISO) \
 	    -drive id=ahci1,file=$(CLONKFS_IMG),format=raw,if=none \
 	    -device ide-hd,drive=ahci1,bus=ide.0 \
 	    -display $(QEMU_DISPLAY) -serial $(QEMU_SERIAL) -monitor $(QEMU_MONITOR) -no-reboot

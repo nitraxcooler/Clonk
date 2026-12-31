@@ -545,7 +545,8 @@ unsafe fn cmd_panic() -> i32 {
 
 unsafe fn cmd_pfault() -> i32 {
     kp(b"Triggering deliberate page fault...\n\0", SHELL_COL_HEAD);
-    let bad: *const u8 = 0x10 as *const u8;
+    // Low memory is identity-mapped by the boot tables; use an unmapped supervisor address.
+    let bad: *const u8 = 0x0000_5000_0000_0000u64 as *const u8;
     core::ptr::read_volatile(bad);
     kp(b"ERROR: page fault was not triggered.\n\0", SHELL_COL_ERR);
     1
@@ -1792,9 +1793,100 @@ unsafe fn shell_parse_operators(statement: *const c_char, comps: *mut ShellParse
     n
 }
 
+unsafe fn shell_execute_parsed(statement: *const c_char, execute: bool) -> i32 {
+    let mut comps = [ShellParseComp { cmd: ptr::null(), file: ptr::null(), mode: 0, stop: SHELL_STOP_NONE }; SHELL_PARSE_MAX_COMPS];
+    let ncomps = shell_parse_operators(statement, comps.as_mut_ptr(), SHELL_PARSE_MAX_COMPS);
+    if ncomps == 0 {
+        return 0;
+    }
+    let mut status = 0i32;
+    if execute {
+        if ncomps == 1 {
+            let cmd = comps[0].cmd;
+            let redirect_mode = comps[0].mode;
+            let redirect_file = comps[0].file;
+            if redirect_mode == 1 {
+                let mut f: VfsFile = core::mem::zeroed();
+                let mut opened = vfs_open(redirect_file, &mut f as *mut VfsFile);
+                if opened != 0 {
+                    vfs_create(redirect_file);
+                    opened = vfs_open(redirect_file, &mut f as *mut VfsFile);
+                }
+                let _ = opened;
+                vfs_close(&mut f as *mut VfsFile);
+            } else if redirect_mode == 2 {
+                let mut f: VfsFile = core::mem::zeroed();
+                if vfs_open(redirect_file, &mut f as *mut VfsFile) != 0 {
+                    vfs_create(redirect_file);
+                }
+                if vfs_open(redirect_file, &mut f as *mut VfsFile) == 0 {
+                    vfs_close(&mut f as *mut VfsFile);
+                }
+            } else if redirect_mode == 3 {
+            } else if redirect_mode == 4 {
+            }
+            status = shell_execute_simple(cmd);
+        } else {
+            let mut i = 0usize;
+            while i < ncomps {
+                let cmd = comps[i].cmd;
+                let rmode = comps[i].mode;
+                let rfile = comps[i].file;
+                let _ = (rmode, rfile);
+                status = shell_execute_simple(cmd);
+                i += 1;
+            }
+        }
+    }
+    status
+}
+
+unsafe fn shell_execute_chain(statement: *mut c_char, execute: bool) -> i32 {
+    if !execute {
+        return 0;
+    }
+    let mut cursor = statement;
+    let mut status = 0i32;
+    let mut run = true;
+    loop {
+        let mut scan = cursor;
+        while *scan as u8 != 0 {
+            if *scan as u8 == b'&' && *scan.add(1) as u8 == b'&' {
+                break;
+            }
+            if *scan as u8 == b'|' && *scan.add(1) as u8 == b'|' {
+                break;
+            }
+            scan = scan.add(1);
+        }
+        let op = if *scan as u8 == 0 { 0 } else if *scan as u8 == b'&' { 1 } else { 2 };
+        let saved = *scan;
+        let saved2 = if op != 0 { *scan.add(1) } else { 0 };
+        if op != 0 {
+            *scan = 0;
+            *scan.add(1) = 0;
+        }
+        if run {
+            status = shell_execute_parsed(cursor, true);
+        }
+        if op == 0 {
+            break;
+        }
+        *scan = saved;
+        *scan.add(1) = saved2;
+        run = if op == 1 { status == 0 } else { status != 0 };
+        cursor = scan.add(2);
+        while *cursor as u8 == b' ' || *cursor as u8 == b'\t' {
+            cursor = cursor.add(1);
+        }
+    }
+    status
+}
+
 unsafe fn shell_execute_list(statements: *mut *mut c_char, count: usize, mut index: usize, execute: bool, stop: *mut i32) -> usize {
     while index < count {
-        let statement: *const c_char = *statements.add(index) as *const c_char;
+        let statement_mut: *mut c_char = *statements.add(index);
+        let statement: *const c_char = statement_mut as *const c_char;
         if shell_word_is(statement, b"fi\0".as_ptr() as *const c_char) {
             *stop = SHELL_STOP_FI;
             return index;
@@ -1828,50 +1920,7 @@ unsafe fn shell_execute_list(statements: *mut *mut c_char, count: usize, mut ind
             *stop = SHELL_STOP_NONE;
             return count;
         }
-        let mut comps = [ShellParseComp { cmd: ptr::null(), file: ptr::null(), mode: 0, stop: SHELL_STOP_NONE }; SHELL_PARSE_MAX_COMPS];
-        let ncomps = shell_parse_operators(statement, comps.as_mut_ptr(), SHELL_PARSE_MAX_COMPS);
-        if ncomps == 0 {
-            index += 1;
-            continue;
-        }
-        if execute {
-            if ncomps == 1 {
-                let cmd = comps[0].cmd;
-                let redirect_mode = comps[0].mode;
-                let redirect_file = comps[0].file;
-                if redirect_mode == 1 {
-                    let mut f: VfsFile = core::mem::zeroed();
-                    let mut opened = vfs_open(redirect_file, &mut f as *mut VfsFile);
-                    if opened != 0 {
-                        vfs_create(redirect_file);
-                        opened = vfs_open(redirect_file, &mut f as *mut VfsFile);
-                    }
-                    let _ = opened;
-                    vfs_close(&mut f as *mut VfsFile);
-                } else if redirect_mode == 2 {
-                    let mut f: VfsFile = core::mem::zeroed();
-                    if vfs_open(redirect_file, &mut f as *mut VfsFile) != 0 {
-                        vfs_create(redirect_file);
-                    }
-                    if vfs_open(redirect_file, &mut f as *mut VfsFile) == 0 {
-                        vfs_close(&mut f as *mut VfsFile);
-                    }
-                } else if redirect_mode == 3 {
-                } else if redirect_mode == 4 {
-                }
-                shell_execute_simple(cmd);
-            } else {
-                let mut i = 0usize;
-                while i < ncomps {
-                    let cmd = comps[i].cmd;
-                    let rmode = comps[i].mode;
-                    let rfile = comps[i].file;
-                    let _ = (rmode, rfile);
-                    shell_execute_simple(cmd);
-                    i += 1;
-                }
-            }
-        }
+        let _ = shell_execute_chain(statement_mut, execute);
         index += 1;
     }
     *stop = SHELL_STOP_NONE;

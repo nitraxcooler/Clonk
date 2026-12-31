@@ -805,11 +805,12 @@ unsafe extern "C" fn f32_vfs_read(m: *mut VfsMount, f: *mut VfsFile, offset: u64
         unsafe { core::ptr::write(got, 0) };
         return 0;
     }
-    let mut avail = fh.size as u64 - offset;
+    let avail = fh.size as u64 - offset;
     let mut remaining = size;
     if size > avail {
         remaining = avail;
     }
+    let read_end = offset + remaining;
     let mut cl = fh.first_cluster;
     let mut chain_pos: u64 = 0;
     let mut got_total: u64 = 0;
@@ -823,7 +824,7 @@ unsafe extern "C" fn f32_vfs_read(m: *mut VfsMount, f: *mut VfsFile, offset: u64
         if f32_read_cluster(fs, cl, cbuf.as_mut_ptr() as *mut u8) != 0 {
             break;
         }
-        let want_end = offset + size;
+        let want_end = read_end;
         let cluster_end = chain_pos + csize;
         let copy_start = if chain_pos < offset { offset } else { chain_pos };
         let copy_end = if cluster_end > want_end { want_end } else { cluster_end };

@@ -744,6 +744,40 @@ unsafe fn clonkfs_read_inode_bytes(fs: *mut ClonkfsFs, inode_id: u32, out: *mut 
     0
 }
 
+unsafe fn clonkfs_update_inode_table_checksum(fs: *mut ClonkfsFs) -> i32 {
+    if fs.is_null() {
+        return -1;
+    }
+    let sbp: *const u8 = (fs as *mut u8).add(8);
+    let table_blocks: u32 = clonkfs_read_u32(sbp, CLONKFS_SB_INODE_TABLE_BLOCKS);
+    if table_blocks < 4 {
+        return 0;
+    }
+    let table_block: u32 = clonkfs_read_u32(sbp, CLONKFS_SB_INODE_TABLE_BLOCK);
+    let table_size: usize = (table_blocks * CLONKFS_BLOCK_SIZE_512) as usize;
+    let table = kmalloc(table_size) as *mut u8;
+    if table.is_null() {
+        return -1;
+    }
+    if blockdev_read_sectors((*fs).dev, table_block as u64, table_blocks, table) != 0 {
+        kfree(table as *mut c_void);
+        return -1;
+    }
+    clonkfs_write_u32(table, table_size - 4, 0);
+    let checksum = clonkfs_compute_checksum(table, table_size);
+    clonkfs_write_u32(table, table_size - 4, checksum);
+    let last_block = table.add(table_size - CLONKFS_BLOCK_SIZE_512 as usize);
+    let rc = clonkfs_journaled_write_block(fs, table_block + table_blocks - 1, last_block);
+    kfree(table as *mut c_void);
+    if rc != 0 {
+        return -1;
+    }
+    if blockdev_flush((*fs).dev) != 0 {
+        return -1;
+    }
+    0
+}
+
 unsafe fn clonkfs_write_inode_bytes(fs: *mut ClonkfsFs, inode_id: u32, inb: *const u8) -> i32 {
     if fs.is_null() || inb.is_null() {
         return -1;
@@ -777,10 +811,7 @@ unsafe fn clonkfs_write_inode_bytes(fs: *mut ClonkfsFs, inode_id: u32, inb: *con
             return -1;
         }
     }
-    if blockdev_flush((*fs).dev) != 0 {
-        return -1;
-    }
-    0
+    clonkfs_update_inode_table_checksum(fs)
 }
 
 unsafe fn clonkfs_read_block_data(fs: *mut ClonkfsFs, block_index: u32, buf: *mut u8) -> i32 {
